@@ -1,1 +1,6 @@
-ñ
+{
+  "$schema": "https://schema.railpack.com",
+  "deploy": {
+    "startCommand": "python bot.py"
+  }
+}
