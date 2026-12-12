@@ -1,435 +1,193 @@
-"""
-THE VBK RENAISSANCE — Discord server builder
-Juego: Ultimate Playgrounds
-
-Instalación:
-    pip install -r requirements.txt
-
-Variable de entorno requerida:
-    DISCORD_TOKEN
-
-Comando:
-    /armar_server
-
-El bot muestra una vista previa y espera confirmación antes de crear
-roles, categorías y canales. No elimina ni modifica canales existentes.
-"""
-
 import os
 import discord
 from discord import app_commands
 
-# ---------------------------------------------------------------------------
-# IDENTIDAD Y DISEÑO DEL CLAN
-# ---------------------------------------------------------------------------
-
 CLAN_NAME = "THE VBK RENAISSANCE"
 GAME_NAME = "ULTIMATE PLAYGROUNDS"
-ACCENT = "#6C35A5"       # Violeta
-DARK = "#17121F"         # Negro violáceo
+GUILD_ID = 1581203480410849302
+PURPLE = 0x7541A8
 
-PLAN = {
-    "color": ACCENT,
-    "roles": [
-        {"nombre": "👑┃Founder", "color": "#D8B45A", "lider": True},
-        {"nombre": "⚜️┃Co-Founder", "color": "#B47BE8", "lider": True},
-        {"nombre": "🛡️┃Staff", "color": "#8B55C8", "lider": True},
-        {"nombre": "⚔️┃Member", "color": "#68449A"},
-        {"nombre": "🌑┃Trial", "color": "#51465E"},
-    ],
-    "categorias": [
-        {
-            "nombre": "╭・✦ INFORMATION",
-            "canales": [
-                {"nombre": "「📜」rules", "solo_lideres": True, "rol": "reglas"},
-                {"nombre": "「📢」announcements", "solo_lideres": True},
-                {"nombre": "「👋」welcome", "solo_lideres": True, "rol": "bienvenida"},
-                {"nombre": "「ℹ️」about-the-clan"},
-            ],
-        },
-        {
-            "nombre": "├・✦ COMMUNITY",
-            "canales": [
-                {"nombre": "「💬」general"},
-                {"nombre": "「📸」media-clips"},
-                {"nombre": "「🤝」introductions"},
-                {"nombre": "「🎵」music"},
-            ],
-        },
-        {
-            "nombre": "├・✦ THE RENAISSANCE",
-            "canales": [
-                {"nombre": "「⚔️」looking-for-match"},
-                {"nombre": "「🥋」training"},
-                {"nombre": "「🏆」tournaments"},
-                {"nombre": "「🧠」strategies"},
-            ],
-        },
-        {
-            "nombre": "├・✦ STAFF",
-            "privada": True,
-            "canales": [
-                {"nombre": "「🔒」staff-chat"},
-                {"nombre": "「📋」staff-logs"},
-            ],
-        },
-        {
-            "nombre": "╰・✦ VOICE",
-            "canales": [
-                {"nombre": "「🔊」Lobby", "tipo": "voz"},
-                {"nombre": "「⚔️」Duel Room", "tipo": "voz"},
-                {"nombre": "「🛡️」Squad 1", "tipo": "voz"},
-                {"nombre": "「🛡️」Squad 2", "tipo": "voz"},
-            ],
-        },
-    ],
-    "reglas": [
-        "Treat every member with respect.",
-        "Harassment, discrimination and personal attacks are not allowed.",
-        "Do not spam or advertise without staff permission.",
-        "Use each channel for its intended purpose.",
-        "Do not share private or personal information.",
-        "Follow staff instructions and keep the competition fair.",
-    ],
-    "bienvenida": {
-        "titulo": "✦ Welcome to The VBK Renaissance",
-        "texto": (
-            "A new era begins.\n\n"
-            "Welcome to **The VBK Renaissance**, our community for "
-            "**Ultimate Playgrounds**.\n\n"
-            "Read the rules, introduce yourself and get ready to play."
-        ),
-    },
-}
+# Owner is a Discord role, not the actual ownership of the Discord server.
+ROLE_PLAN = [
+    ("👑┃Owner", 0xF2D16B, dict(manage_guild=True, manage_roles=True, manage_channels=True, view_audit_log=True, manage_messages=True, manage_webhooks=True, kick_members=True, ban_members=True, moderate_members=True, manage_nicknames=True, mute_members=True, deafen_members=True, move_members=True, create_instant_invite=True)),
+    ("⚜️┃Administrator", 0xD59A55, dict(manage_guild=True, manage_roles=True, manage_channels=True, view_audit_log=True, manage_messages=True, manage_webhooks=True, kick_members=True, ban_members=True, moderate_members=True, manage_nicknames=True, mute_members=True, deafen_members=True, move_members=True)),
+    ("🛡️┃Head Moderator", 0xB56CE0, dict(view_audit_log=True, manage_messages=True, kick_members=True, moderate_members=True, manage_nicknames=True, mute_members=True, deafen_members=True, move_members=True)),
+    ("🔨┃Moderator", 0x9459C7, dict(manage_messages=True, kick_members=True, moderate_members=True, manage_nicknames=True, mute_members=True, move_members=True)),
+    ("🧪┃Trial Moderator", 0x8056A5, dict(manage_messages=True, moderate_members=True, move_members=True)),
+    ("🎉┃Event Manager", 0xD47EAA, dict(manage_events=True, create_events=True, manage_messages=True)),
+    ("⚔️┃Elite Member", 0x8B77D1, {}),
+    ("🗡️┃Member", 0x6D5A91, {}),
+    ("🌑┃Trial Member", 0x51465E, {}),
+    ("🤖┃Bots", 0x5865F2, {}),
+]
 
-# ---------------------------------------------------------------------------
-# UTILIDADES
-# ---------------------------------------------------------------------------
+# channel tuple: (name, key, embed title, explanation, optional type, optional private)
+CATEGORIES = [
+    ("╭・✦ START HERE", False, [
+        ("「👋」welcome", "welcome", "Welcome to VBK", "The first stop for new members. Read the information, meet the community and begin your journey with The VBK Renaissance."),
+        ("「📜」rules", "rules", "Official community rules", "The official rules of the clan. Every member is expected to read and follow them to keep the community respectful, organized and fair."),
+        ("「📣」announcements", "announcements", "Official announcements", "Important news about the clan, server updates, recruitment, events and competitive activity. Staff publish official updates here."),
+        ("「ℹ️」about-vbk", "about", "About The VBK Renaissance", "Learn about the identity, purpose and standards of our clan dedicated to Ultimate Playgrounds."),
+    ]),
+    ("├・✦ COMMUNITY", False, [
+        ("「💬」general", "general", "General chat", "Talk with clanmates, share ideas and discuss community topics. Keep conversations respectful and on topic."),
+        ("「🙋」introductions", "introductions", "Introduce yourself", "Tell everyone what name you use, your experience in Ultimate Playgrounds and what you enjoy playing."),
+        ("「📸」clips-and-media", "media", "Clips and media", "Share gameplay clips, screenshots, highlights, edits and memorable moments from Ultimate Playgrounds."),
+        ("「🤝」looking-for-team", "lfg", "Find teammates", "Find clanmates for matches, practice, duels and team activities. Mention what activity or teammate you are looking for."),
+        ("「💡」suggestions", "suggestions", "Suggestions and feedback", "Share constructive ideas to improve the clan, its Discord server, events and community experience."),
+    ]),
+    ("├・✦ ULTIMATE PLAYGROUNDS", False, [
+        ("「⚔️」duels-and-matches", "matches", "Duels and matches", "Arrange friendly matches, challenges and competitive duels. State the format and participants clearly."),
+        ("「🥋」training-room", "training", "Training room", "Coordinate practice, improve timing and movement, discuss techniques and help members develop their gameplay."),
+        ("「🧠」strategies", "strategies", "Strategies and game knowledge", "Discuss tactics, matchups, useful tips and team coordination for Ultimate Playgrounds."),
+        ("「🏆」tournaments", "tournaments", "Tournaments and competitions", "Find tournament information, brackets, results, schedules and competitive events."),
+        ("「🎯」recruitment", "recruitment", "Clan recruitment", "Information for players interested in joining. Staff can post requirements and organize tryouts here."),
+    ]),
+    ("├・✦ STAFF HQ", True, [
+        ("「🔒」staff-chat", "staff", "Staff coordination", "Private space for authorized staff to coordinate moderation, recruitment and clan operations."),
+        ("「📋」staff-notes", "staffnotes", "Staff notes", "Private internal notes for staff decisions and follow-ups. Do not post sensitive personal data."),
+        ("「🚨」incident-reports", "reports", "Incident reports", "Private channel for factual moderation reports and follow-ups. Keep reports respectful and confidential."),
+    ]),
+    ("╰・✦ VOICE CHANNELS", False, [
+        ("「🔊」Lobby", "voice", "Lobby voice channel", "Main voice room for casual conversation and meeting clanmates.", "voice"),
+        ("「⚔️」Duel Room", "voice", "Duel room", "Voice room for coordinating duels and discussing matches.", "voice"),
+        ("「🛡️」Squad 1", "voice", "Squad 1", "Voice room for the first team during coordinated games.", "voice"),
+        ("「🛡️」Squad 2", "voice", "Squad 2", "Voice room for the second team during coordinated games.", "voice"),
+        ("「🎙️」Staff Voice", "voice", "Staff voice", "Private voice room for staff meetings and coordination.", "voice", True),
+    ]),
+]
+RULES = [
+    ("Respect everyone", "Treat members with respect. Harassment, discrimination and personal attacks are not allowed."),
+    ("Keep it organized", "Use each channel for its intended purpose and follow staff instructions."),
+    ("No spam or advertising", "Avoid spam, flooding, scams and unauthorized advertisements."),
+    ("Fair play", "Do not promote cheating, exploiting or behavior that ruins other players' experience."),
+    ("Protect privacy", "Do not share personal information or another member's private details without permission."),
+    ("Staff decisions", "If you disagree with a moderation action, contact staff calmly and respectfully."),
+    ("Appropriate content", "Keep content and language suitable for the community and Discord rules."),
+]
 
-def color(hex_code: str) -> discord.Colour:
-    return discord.Colour.from_str(hex_code)
+def make_embed(title, description):
+    e = discord.Embed(title=title[:256], description=description[:4000], colour=discord.Colour(PURPLE))
+    e.set_footer(text=f"{CLAN_NAME} • {GAME_NAME}")
+    return e
 
-
-def resumen(plan: dict) -> str:
-    lines = ["**Roles**"]
-    lines.extend(f"• {role['nombre']}" for role in plan["roles"])
-    for category in plan["categorias"]:
-        lines.append(f"\n**{category['nombre']}**")
-        lines.extend(f"• {channel['nombre']}" for channel in category["canales"])
-    return "\n".join(lines)[:4000]
-
-
-def make_overwrites(guild: discord.Guild, leader_roles: list[discord.Role],
-                    staff_roles: list[discord.Role], private: bool = False,
-                    read_only: bool = False) -> dict:
-    overwrites = {}
+def channel_overwrites(guild, staff_roles, private=False, read_only=False):
+    ow = {}
     if private:
-        overwrites[guild.default_role] = discord.PermissionOverwrite(
-            view_channel=False
-        )
+        ow[guild.default_role] = discord.PermissionOverwrite(view_channel=False)
         for role in staff_roles:
-            overwrites[role] = discord.PermissionOverwrite(
-                view_channel=True,
-                send_messages=True,
-                read_message_history=True,
-                connect=True,
-                speak=True,
-            )
+            ow[role] = discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True, connect=True, speak=True)
     elif read_only:
-        overwrites[guild.default_role] = discord.PermissionOverwrite(
-            view_channel=True,
-            send_messages=False,
-            add_reactions=True,
-            read_message_history=True,
-        )
-        for role in leader_roles:
-            overwrites[role] = discord.PermissionOverwrite(
-                view_channel=True,
-                send_messages=True,
-                read_message_history=True,
-            )
-    return overwrites
+        ow[guild.default_role] = discord.PermissionOverwrite(view_channel=True, send_messages=False, read_message_history=True, add_reactions=True)
+        for role in staff_roles:
+            ow[role] = discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True)
+    return ow
 
+async def build_server(guild):
+    me = guild.me
+    if me is None:
+        raise RuntimeError("No pude identificar al bot en el servidor.")
+    if not me.guild_permissions.manage_roles:
+        raise RuntimeError("Al bot le falta Administrar roles.")
+    if not me.guild_permissions.manage_channels:
+        raise RuntimeError("Al bot le falta Administrar canales.")
+    if not me.guild_permissions.manage_guild:
+        raise RuntimeError("Al bot le falta Administrar servidor para cambiar el nombre.")
 
-# ---------------------------------------------------------------------------
-# CONSTRUCTOR
-# ---------------------------------------------------------------------------
-
-async def construir(guild: discord.Guild, plan: dict) -> str:
-    """Construye la estructura sin borrar ni editar contenido existente."""
-    if guild is None:
-        raise RuntimeError("Este comando solo funciona dentro de un servidor.")
-
-    bot_member = guild.me
-    if bot_member is None or not bot_member.guild_permissions.manage_roles:
-        raise RuntimeError("Al bot le falta el permiso Administrar roles.")
-    if not bot_member.guild_permissions.manage_channels:
-        raise RuntimeError("Al bot le falta el permiso Administrar canales.")
-    # Crear roles en orden de mayor a menor.
-    role_by_name = {}
-    leader_roles = []
-    staff_roles = []
-
-    for role_data in plan["roles"]:
-        role = await guild.create_role(
-            name=role_data["nombre"],
-            colour=color(role_data["color"]),
-            hoist=True,
-            mentionable=False,
-            permissions=discord.Permissions.none(),
-            reason=f"Configuración inicial de {CLAN_NAME}",
-        )
-        role_by_name[role_data["nombre"]] = role
-        if role_data.get("lider"):
-            leader_roles.append(role)
+    await guild.edit(name=CLAN_NAME, reason="Nombre oficial de The VBK Renaissance")
+    roles, staff_roles = [], []
+    for name, colour, permission_data in ROLE_PLAN:
+        role = await guild.create_role(name=name, colour=discord.Colour(colour), permissions=discord.Permissions(**permission_data), hoist=True, mentionable=False, reason=f"Roles oficiales de {CLAN_NAME}")
+        roles.append(role)
+        if name in ("👑┃Owner", "⚜️┃Administrator", "🛡️┃Head Moderator", "🔨┃Moderator", "🧪┃Trial Moderator", "🎉┃Event Manager"):
             staff_roles.append(role)
+    try:
+        positions = {role: len(roles)-i for i, role in enumerate(roles)}
+        await guild.edit_role_positions(positions=positions)
+    except discord.HTTPException:
+        pass
 
-    special_channels = {}
-
-    for category_data in plan["categorias"]:
-        category = await guild.create_category(
-            category_data["nombre"],
-            reason=f"Configuración inicial de {CLAN_NAME}",
-        )
-
-        for channel_data in category_data["canales"]:
-            channel_type = channel_data.get("tipo", "texto")
-            is_private = category_data.get("privada", False)
-            is_read_only = channel_data.get("solo_lideres", False)
-
-            overwrites = make_overwrites(
-                guild,
-                leader_roles,
-                staff_roles,
-                private=is_private,
-                read_only=is_read_only,
-            )
-
-            if channel_type == "voz":
-                channel = await category.create_voice_channel(
-                    channel_data["nombre"],
-                    overwrites=overwrites,
-                    reason=f"Configuración inicial de {CLAN_NAME}",
-                )
+    text_count = 0
+    for category_name, private_category, channels in CATEGORIES:
+        cat_ow = channel_overwrites(guild, staff_roles, private=True) if private_category else {}
+        category = await guild.create_category(category_name, overwrites=cat_ow, reason=f"Estructura oficial de {CLAN_NAME}")
+        for item in channels:
+            name, key, title, explanation = item[:4]
+            kind = item[4] if len(item) > 4 else "text"
+            private = private_category or (len(item) > 5 and item[5] is True)
+            read_only = key in ("welcome", "rules", "announcements", "about")
+            ow = channel_overwrites(guild, staff_roles, private=private, read_only=read_only and not private)
+            if kind == "voice":
+                await category.create_voice_channel(name, overwrites=ow, reason=f"Canal de voz de {CLAN_NAME}")
             else:
-                channel = await category.create_text_channel(
-                    channel_data["nombre"],
-                    topic=f"{CLAN_NAME} • {GAME_NAME}",
-                    overwrites=overwrites,
-                    reason=f"Configuración inicial de {CLAN_NAME}",
-                )
+                ch = await category.create_text_channel(name, topic=f"{CLAN_NAME} | {explanation}"[:1024], overwrites=ow, reason=f"Canal de texto de {CLAN_NAME}")
+                await ch.send(embed=make_embed(f"✦ {title}", f"{explanation}\n\n━━━━━━━━━━━━━━━━━━\n**Server:** {CLAN_NAME}\n**Game:** {GAME_NAME}\n**Please keep this channel organized.**"))
+                text_count += 1
+                if key == "rules":
+                    rule_text = "\n\n".join(f"**{i}. {title}**\n{body}" for i, (title, body) in enumerate(RULES, 1))
+                    await ch.send(embed=make_embed(f"📜 {CLAN_NAME} | OFFICIAL RULES", "Read and follow these rules to keep our community welcoming, fair and organized.\n\n" + rule_text))
+                elif key == "welcome":
+                    await ch.send(embed=make_embed(f"✦ Welcome to {CLAN_NAME}", f"A new era begins.\n\nWelcome to **{CLAN_NAME}**, a clan community for **{GAME_NAME}**.\n\nStart by reading the rules, introduce yourself and meet the community. Train together, compete with respect and help build the Renaissance."))
+    return len(roles), text_count, sum(len(c[2]) for c in CATEGORIES)
 
-            special_key = channel_data.get("rol")
-            if special_key:
-                special_channels[special_key] = channel
-
-    accent = color(plan["color"])
-
-    rules_channel = special_channels.get("reglas")
-    if rules_channel:
-        rules_text = "\n\n".join(
-            f"**{index}.** {rule}"
-            for index, rule in enumerate(plan["reglas"], 1)
-        )
-        rules_embed = discord.Embed(
-            title=f"📜 {CLAN_NAME} • RULES",
-            description=rules_text[:4096],
-            colour=accent,
-        )
-        rules_embed.set_footer(text=f"{GAME_NAME} • {CLAN_NAME}")
-        await rules_channel.send(embed=rules_embed)
-
-    welcome_channel = special_channels.get("bienvenida")
-    if welcome_channel:
-        welcome_data = plan["bienvenida"]
-        welcome_embed = discord.Embed(
-            title=welcome_data["titulo"][:256],
-            description=welcome_data["texto"][:4096],
-            colour=accent,
-        )
-        welcome_embed.set_footer(text=f"{GAME_NAME} • {CLAN_NAME}")
-        await welcome_channel.send(embed=welcome_embed)
-
-    # Invitación opcional: si Discord no permite crearla, el servidor
-    # igualmente queda construido y se informa que debe generarse manualmente.
-    invite_url = None
-    invite_target = welcome_channel or rules_channel
-    if invite_target:
-        try:
-            invite = await invite_target.create_invite(
-                max_age=604800,
-                max_uses=50,
-                reason=f"Invitación inicial de {CLAN_NAME}",
-            )
-            invite_url = invite.url
-        except discord.HTTPException:
-            invite_url = None
-
-    return invite_url or ""
-
-
-# ---------------------------------------------------------------------------
-# CONFIRMACIÓN
-# ---------------------------------------------------------------------------
-
-class Confirmar(discord.ui.View):
-    def __init__(self, plan: dict, owner_id: int):
+class ConfirmView(discord.ui.View):
+    def __init__(self, owner_id):
         super().__init__(timeout=300)
-        self.plan = plan
         self.owner_id = owner_id
-
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+    async def interaction_check(self, interaction):
         if interaction.user.id != self.owner_id:
-            await interaction.response.send_message(
-                "Esta vista previa pertenece a otra persona.",
-                ephemeral=True,
-            )
+            await interaction.response.send_message("Esta vista previa pertenece a otra persona.", ephemeral=True)
             return False
         return True
-
-    @discord.ui.button(
-        label="Construir servidor",
-        emoji="🏗️",
-        style=discord.ButtonStyle.success,
-    )
-    async def aceptar(
-        self,
-        interaction: discord.Interaction,
-        button: discord.ui.Button,
-    ):
+    @discord.ui.button(label="Construir servidor", emoji="🏗️", style=discord.ButtonStyle.success)
+    async def confirm(self, interaction, button):
         if interaction.guild is None:
-            await interaction.response.send_message(
-                "Este comando debe usarse dentro de un servidor.",
-                ephemeral=True,
-            )
+            await interaction.response.send_message("Usá este comando dentro del servidor.", ephemeral=True)
             return
-
-        for child in self.children:
-            child.disabled = True
-
-        await interaction.response.edit_message(
-            content="🏗️ Construyendo The VBK Renaissance…",
-            view=self,
-        )
-
+        for child in self.children: child.disabled = True
+        await interaction.response.edit_message(content="🏗️ Construyendo The VBK Renaissance…", view=self)
         try:
-            invite = await construir(interaction.guild, self.plan)
-            message = "✅ **The VBK Renaissance fue construido.**"
-            if invite:
-                message += f"\n\nInvitación: {invite}"
-            else:
-                message += (
-                    "\n\nLa estructura está lista. Generá una invitación "
-                    "desde Discord si necesitás compartir el acceso."
-                )
-            await interaction.followup.send(message, ephemeral=True)
+            roles, texts, channels = await build_server(interaction.guild)
+            await interaction.followup.send(f"✅ **The VBK Renaissance fue construido.**\n• Roles creados: **{roles}**\n• Canales de texto con embeds: **{texts}**\n• Canales totales: **{channels}**\n\nEl rol Owner es un rol del servidor; la propiedad real de Discord sigue perteneciendo a la cuenta propietaria. Revisá la jerarquía y probá los permisos antes de asignarlos.", ephemeral=True)
         except discord.Forbidden:
-            await interaction.followup.send(
-                "⚠️ Discord rechazó una acción. Revisá los permisos del bot "
-                "y su posición en la jerarquía de roles. La construcción "
-                "puede haber quedado incompleta.",
-                ephemeral=True,
-            )
-        except Exception as error:
-            await interaction.followup.send(
-                f"⚠️ La construcción se interrumpió: `{type(error).__name__}: {error}`. "
-                "Revisá qué elementos alcanzó a crear antes de volver a ejecutar "
-                "el comando, para evitar duplicados.",
-                ephemeral=True,
-            )
-
-    @discord.ui.button(
-        label="Cancelar",
-        emoji="✖️",
-        style=discord.ButtonStyle.secondary,
-    )
-    async def cancelar(
-        self,
-        interaction: discord.Interaction,
-        button: discord.ui.Button,
-    ):
-        for child in self.children:
-            child.disabled = True
-        await interaction.response.edit_message(
-            content="Construcción cancelada.",
-            embed=None,
-            view=self,
-        )
-
-
-# ---------------------------------------------------------------------------
-# BOT Y COMANDO
-# ---------------------------------------------------------------------------
+            await interaction.followup.send("⚠️ Discord rechazó una acción. Revisá permisos y jerarquía del rol del bot. La construcción puede haber quedado parcial.", ephemeral=True)
+        except Exception as exc:
+            await interaction.followup.send(f"⚠️ La construcción se interrumpió: `{type(exc).__name__}: {exc}`. Revisá los elementos creados antes de volver a ejecutar para evitar duplicados.", ephemeral=True)
+    @discord.ui.button(label="Cancelar", emoji="✖️", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction, button):
+        for child in self.children: child.disabled = True
+        await interaction.response.edit_message(content="Construcción cancelada.", embed=None, view=self)
 
 class VBKBot(discord.Client):
     def __init__(self):
         super().__init__(intents=discord.Intents.default())
         self.tree = app_commands.CommandTree(self)
-
     async def setup_hook(self):
-        # Sincronización directa en el servidor del clan para que el comando
-        # aparezca sin esperar la propagación de comandos globales.
-        guild = discord.Object(id=1581203480410849302)
+        guild = discord.Object(id=GUILD_ID)
         self.tree.copy_global_to(guild=guild)
         synced = await self.tree.sync(guild=guild)
-        print(f"Comandos sincronizados en el servidor {guild.id}: {len(synced)}")
-
+        print(f"Comandos sincronizados en el servidor {GUILD_ID}: {len(synced)}")
 
 bot = VBKBot()
-
-
 @bot.event
 async def on_ready():
     print(f"Conectado como {bot.user} — {CLAN_NAME}")
-    print("Comando disponible: /armar_server")
 
-
-@bot.tree.command(
-    name="armar_server",
-    description="Prepara el servidor oficial de The VBK Renaissance",
-)
+@bot.tree.command(name="armar_server", description="Construye el servidor oficial de The VBK Renaissance")
 @app_commands.guild_only()
 @app_commands.default_permissions(administrator=True)
 async def armar_server(interaction: discord.Interaction):
-    if interaction.guild is None:
-        await interaction.response.send_message(
-            "Este comando solo funciona dentro de un servidor.",
-            ephemeral=True,
-        )
+    if interaction.guild is None or interaction.guild.id != GUILD_ID:
+        await interaction.response.send_message("Este bot está configurado para el servidor oficial de VBK.", ephemeral=True)
         return
-
     if not interaction.user.guild_permissions.administrator:
-        await interaction.response.send_message(
-            "Necesitás ser administrador para utilizar este comando.",
-            ephemeral=True,
-        )
+        await interaction.response.send_message("Solo un administrador del servidor puede ejecutar esto.", ephemeral=True)
         return
-
-    plan = PLAN
-    preview = discord.Embed(
-        title=f"✦ {CLAN_NAME}",
-        description=(
-            f"**{GAME_NAME}**\n\n"
-            "Vista previa de la estructura que se creará.\n"
-            "La construcción no elimina canales ni roles existentes.\n\n"
-            f"{resumen(plan)}"
-        )[:4096],
-        colour=color(plan["color"]),
-    )
-    preview.set_footer(text="Revisá la estructura antes de confirmar.")
-
-    await interaction.response.send_message(
-        embed=preview,
-        view=Confirmar(plan, interaction.user.id),
-        ephemeral=True,
-    )
-
+    total_channels = sum(len(category[2]) for category in CATEGORIES)
+    preview = make_embed(f"✦ {CLAN_NAME} | SERVER BUILDER", f"**Game:** {GAME_NAME}\n\nLa construcción creará roles, categorías, canales y embeds explicativos. También cambiará el nombre del servidor al nombre oficial del clan.\n\n**Roles:** {len(ROLE_PLAN)}\n**Categorías:** {len(CATEGORIES)}\n**Canales:** {total_channels}\n\n⚠️ No elimina canales ni roles existentes. Si ya ejecutaste una versión anterior, revisá el servidor antes de confirmar para evitar duplicados.")
+    await interaction.response.send_message(embed=preview, view=ConfirmView(interaction.user.id), ephemeral=True)
 
 token = os.getenv("DISCORD_TOKEN")
 if not token:
-    raise RuntimeError(
-        "Falta la variable de entorno DISCORD_TOKEN. "
-        "Configurala en Railway antes de iniciar el bot."
-    )
-
+    raise RuntimeError("Falta la variable de entorno DISCORD_TOKEN en Railway.")
 bot.run(token)
