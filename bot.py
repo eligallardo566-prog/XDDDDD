@@ -7,7 +7,7 @@ from discord import app_commands
 # Archivo único: bot.py
 # Railway variable: DISCORD_TOKEN
 # Discord Developer Portal: activar Server Members Intent
-# Comandos: /armar_server y /actualizar_embeds
+# Comandos: /armar_server, /actualizar_embeds y /crear_guia_staff
 # ============================================================
 
 CLAN_NAME = "THE VBK RENAISSANCE"
@@ -742,6 +742,101 @@ async def actualizar_embeds(interaction: discord.Interaction):
         print(f"Error actualizando embeds: {type(exc).__name__}: {exc}")
         await interaction.followup.send(
             f"⚠️ Error al actualizar: `{type(exc).__name__}: {exc}`", ephemeral=True)
+
+
+@bot.tree.command(name="crear_guia_staff",
+                  description="Crea únicamente el canal privado de guía para el staff")
+@app_commands.guild_only()
+async def crear_guia_staff(interaction: discord.Interaction):
+    """Crea/actualiza solo la categoría STAFF HQ y el canal staff-guide."""
+    if interaction.guild_id != GUILD_ID:
+        await interaction.response.send_message(
+            "Este comando está disponible únicamente en el servidor oficial de VBK.",
+            ephemeral=True)
+        return
+
+    guild = interaction.guild
+    authorized_names = {role.name for role in staff_role_list(guild)}
+    is_staff = interaction.user.guild_permissions.administrator or any(
+        role.name in authorized_names for role in interaction.user.roles)
+    if not is_staff:
+        await interaction.response.send_message(
+            "Este comando es exclusivo para Owner, Administrators y el staff autorizado.",
+            ephemeral=True)
+        return
+
+    me = guild.me
+    if me is None or not me.guild_permissions.manage_channels:
+        await interaction.response.send_message(
+            "Al bot le falta el permiso **Administrar canales**.", ephemeral=True)
+        return
+    if not (me.guild_permissions.send_messages and me.guild_permissions.embed_links
+            and me.guild_permissions.read_message_history):
+        await interaction.response.send_message(
+            "Al bot le faltan permisos para publicar y actualizar los embeds: "
+            "**Enviar mensajes**, **Insertar enlaces** y **Leer historial de mensajes**.",
+            ephemeral=True)
+        return
+
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        staff_roles = staff_role_list(guild)
+        if not staff_roles:
+            await interaction.followup.send(
+                "Primero creá los roles oficiales de VBK con `/armar_server` o agregalos manualmente.",
+                ephemeral=True)
+            return
+
+        category_name = "├・✦ STAFF HQ"
+        category_overwrites = make_overwrites(guild, staff_roles, "staff")
+        category = discord.utils.get(guild.categories, name=category_name)
+        if category is None:
+            category = await guild.create_category(
+                category_name, overwrites=category_overwrites,
+                reason="Crear espacio privado para la guía del staff VBK")
+            category_status = "creada"
+        else:
+            await category.edit(overwrites=category_overwrites,
+                                reason="Asegurar privacidad de STAFF HQ")
+            category_status = "ya existía; permisos actualizados"
+
+        channel_name = "「📚」staff-guide"
+        channel, created = await get_or_create_text_channel(
+            category, channel_name, "staff_guide",
+            "Manual detallado para Owner, administradores, moderadores y staff. "
+            "Incluye instrucciones para PC y celular.",
+            make_overwrites(guild, staff_roles, "staff"))
+
+        published = updated = 0
+        for index, (title, body) in enumerate(STAFF_GUIDE_PAGES, 1):
+            result = await upsert_embed(
+                channel, f"staff_guide_page_{index:02d}", title, body.strip(),
+                GOLD if index == 1 else LILAC)
+            if result == "created":
+                published += 1
+            else:
+                updated += 1
+
+        await interaction.followup.send(
+            "📚 **GUÍA DEL STAFF VBK LISTA**\n\n"
+            f"• Categoría **{category_name}**: {category_status}.\n"
+            f"• Canal {channel.mention}: {'creado' if created else 'actualizado'}.\n"
+            f"• Páginas nuevas: **{published}**.\n"
+            f"• Páginas actualizadas: **{updated}**.\n\n"
+            "El canal es privado: pueden verlo los roles oficiales de staff y la administración. "
+            "Este comando no crea ni modifica el resto del servidor.",
+            ephemeral=True)
+    except discord.Forbidden:
+        await interaction.followup.send(
+            "Discord rechazó la operación. Revisá que el rol del bot tenga "
+            "**Administrar canales**, **Enviar mensajes**, **Insertar enlaces** y "
+            "**Leer historial**, y que esté ubicado correctamente en la jerarquía.",
+            ephemeral=True)
+    except Exception as exc:
+        print(f"Error creando la guía del staff: {type(exc).__name__}: {exc}")
+        await interaction.followup.send(
+            f"⚠️ No se pudo completar la guía: `{type(exc).__name__}: {exc}`.",
+            ephemeral=True)
 
 token = os.getenv("DISCORD_TOKEN")
 if not token:
