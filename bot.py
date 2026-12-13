@@ -82,6 +82,7 @@ CATEGORY_PLAN = [
         ("「🕊️」diplomatic-chat", "diplomatic_chat", "DIPLOMATIC LOUNGE", "Espacio de coordinación diplomática para representantes autorizados.", "diplomacy"),
     ]},
     {"name": "├・✦ STAFF HQ", "private": True, "channels": [
+        ("「📚」staff-guide", "staff_guide", "STAFF HANDBOOK — PC & MOBILE", "Manual detallado para administrar y moderar el servidor desde computadora o celular.", "staff"),
         ("「🔒」staff-chat", "staff", "STAFF COORDINATION", "Espacio privado para coordinar moderación, reclutamiento, eventos y tareas del clan.", "staff"),
         ("「📋」staff-notes", "staffnotes", "STAFF NOTES", "Notas internas para decisiones y organización administrativa. No guardes datos personales sensibles.", "staff"),
         ("「🚨」incident-reports", "reports", "INCIDENT REPORTS", "Registro privado y objetivo de reportes e incidentes de moderación.", "staff"),
@@ -258,7 +259,184 @@ CHANNEL_CONTENT = {
         "relevante y respetuosa. Evitá guardar datos personales sensibles."),
     "reports": ("🚨 INCIDENT REPORTS", "Registrá incidentes de forma objetiva: qué ocurrió, cuándo, canal implicado, personas involucradas "
         "y medidas tomadas. Evitá especulaciones y compartí solo lo necesario con el staff."),
+    "staff_guide": ("📚 STAFF HANDBOOK — PC & MOBILE", "Manual interno de administración y moderación de THE VBK RENAISSANCE. "
+        "Incluye instrucciones para PC y celular sobre categorías, canales, permisos, roles, bots, moderación y solución de problemas. "
+        "Leé las páginas de esta guía en orden y consultá al liderazgo ante acciones que excedan tus permisos."),
 }
+
+STAFF_GUIDE_PAGES = [
+    ("📚 MANUAL DEL STAFF — ÍNDICE Y PRINCIPIOS", """
+**THE VBK RENAISSANCE | STAFF HANDBOOK**
+Este manual está pensado para Owner, Administrators, Head Moderators, Moderators, Trial Moderators y responsables autorizados. Explica cómo mantener el servidor ordenado desde **PC y celular**.
+
+**ANTES DE HACER CAMBIOS**
+1. Confirmá que estás en el servidor correcto.
+2. Revisá qué permiso necesitás y si tu rol lo tiene.
+3. Hacé cambios pequeños y comprobá el resultado.
+4. Avisá al equipo cuando un cambio afecte a toda la comunidad.
+5. Si algo sale mal, detené los cambios y registrá qué ocurrió en `#staff-notes`.
+
+**REGLA DE ORO: MENOS PERMISOS, MEJOR**
+No otorgues Administrador a todo el staff. Usá únicamente los permisos necesarios para la tarea. El permiso **Administrador** permite prácticamente todo y evita muchas restricciones de canales; reserválo para la máxima administración de confianza.
+
+**JERARQUÍA DE DISCORD**
+El rol más alto del bot debe estar por encima de los roles que administra. Un moderador tampoco puede gestionar roles que estén por encima de su rol más alto. El dueño real del servidor siempre conserva la autoridad de propietario de Discord.
+
+**CONTENIDO DEL MANUAL**
+• Crear y ordenar categorías y canales.
+• Configurar permisos por canal y categoría.
+• Crear, editar, ordenar y asignar roles.
+• Invitar bots y revisar sus permisos.
+• Moderar, revisar registros y atender reportes.
+• Pasos equivalentes en PC y celular.
+"""),
+    ("🗂️ CREAR CATEGORÍAS Y CANALES — PC", """
+**CREAR UNA CATEGORÍA EN PC**
+1. Abrí Discord y entrá a THE VBK RENAISSANCE.
+2. En la lista de canales, buscá el nombre del servidor o un espacio vacío.
+3. Hacé clic derecho sobre el servidor o abrí el menú del servidor.
+4. Elegí **Crear categoría**.
+5. Escribí un nombre claro, por ejemplo `✦ EVENTOS` o `✦ SOPORTE`.
+6. Si corresponde, activá la opción de categoría privada y elegí los roles/personas autorizados.
+7. Confirmá con **Crear categoría**.
+
+**CREAR UN CANAL DE TEXTO EN PC**
+1. Pasá el cursor por la categoría donde irá el canal.
+2. Pulsá el botón `+` que aparece junto a la categoría, o abrí su menú.
+3. Elegí **Crear canal** y seleccioná **Texto**.
+4. Escribí un nombre corto y fácil de reconocer: `anuncios`, `ayuda`, `torneos`.
+5. Configurá la privacidad si hace falta y crealo.
+6. Abrí **Editar canal → Permisos** para revisar quién puede verlo, escribir y adjuntar archivos.
+
+**CREAR UN CANAL DE VOZ EN PC**
+Repetí el proceso, pero elegí **Voz**. Asignale un nombre, revisá quién puede conectarse y quién puede hablar. Para salas privadas, restringí la visualización y conexión a los roles autorizados.
+
+**MOVER U ORDENAR**
+Arrastrá el canal hacia otra posición o categoría. Antes de mover un canal privado, comprobá que los permisos de destino no lo dejen visible para todos.
+"""),
+    ("📱 CREAR CATEGORÍAS Y CANALES — CELULAR", """
+**CREAR UNA CATEGORÍA EN ANDROID / IPHONE**
+1. Abrí la app de Discord y entrá al servidor VBK.
+2. Tocá el nombre del servidor en la parte superior para abrir el menú.
+3. Buscá **Crear canal** o **Configuración del servidor**, según la versión de la app.
+4. Si aparece la opción de categoría, elegila, escribí el nombre y confirmá.
+5. Si tu versión no muestra crear categoría, hacelo desde Discord para PC o desde el navegador en modo escritorio.
+
+**CREAR UN CANAL DE TEXTO EN CELULAR**
+1. Abrí la lista de canales.
+2. Mantené pulsada la categoría o tocá el menú `⋯` junto a ella.
+3. Elegí **Crear canal** (o usá el `+` si aparece).
+4. Seleccioná **Texto**, escribí el nombre y confirmá.
+5. Entrá a los ajustes del canal y abrí **Permisos** para configurar los roles.
+
+**CREAR UN CANAL DE VOZ EN CELULAR**
+Desde el mismo menú elegí **Voz** en lugar de Texto. Luego revisá los permisos de visualización, conexión y habla.
+
+**SI NO APARECE LA OPCIÓN**
+• Comprobá que tu rol tenga **Administrar canales**.
+• Actualizá Discord desde la tienda de aplicaciones.
+• Algunas opciones avanzadas pueden estar en otro menú o no aparecer en ciertas versiones móviles. En ese caso usá PC o navegador en modo escritorio.
+• No intentes resolverlo dando Administrador a tu propio rol: pedí al Owner que revise el permiso correcto.
+"""),
+    ("🎭 ROLES Y PERMISOS — PC Y CELULAR", """
+**CREAR UN ROL EN PC**
+1. Abrí **Configuración del servidor**.
+2. Entrá en **Roles** y pulsá **Crear rol**.
+3. Elegí nombre, color y, si corresponde, mostrarlo separado en la lista.
+4. En **Permisos**, activá solo lo que ese rango necesita.
+5. Guardá los cambios.
+6. En la lista de roles, arrastralo para ordenar la jerarquía.
+
+**EDITAR Y ASIGNAR UN ROL**
+• Para editar: Configuración del servidor → Roles → seleccioná el rol.
+• Para asignarlo: abrí el perfil del miembro dentro del servidor → Roles → marcá el rol correspondiente. También puede hacerse desde la lista de miembros, según la versión.
+• Para quitarlo: repetí el proceso y desmarcá el rol.
+
+**DESDE CELULAR**
+1. Tocá el nombre del servidor → **Configuración**.
+2. Entrá a **Roles** si la app muestra esa sección.
+3. Creá o seleccioná un rol, editá nombre/color/permisos y guardá.
+4. Para asignarlo, abrí el perfil del miembro → **Administrar usuario / Roles** → seleccioná el rol.
+Si la app no ofrece una opción concreta, usá PC o navegador en modo escritorio.
+
+**PERMISOS IMPORTANTES**
+• Ver canales: permite encontrar y leer el canal.
+• Enviar mensajes: permite escribir.
+• Administrar mensajes: permite borrar mensajes ajenos y gestionar mensajes.
+• Moderar miembros: permite aplicar timeout.
+• Expulsar / Banear: acciones de moderación de mayor impacto.
+• Administrar canales: crear, editar y eliminar canales.
+• Administrar roles: gestionar roles inferiores al rol propio.
+• Administrar servidor: cambiar ajustes generales.
+• Administrador: acceso total; reservar para personas de máxima confianza.
+
+**JERARQUÍA Y HERENCIA**
+Un rol solo puede gestionar roles que estén por debajo del suyo. Los permisos de categoría pueden heredarse en los canales; si un canal tiene permisos propios, revisalos por separado. Probá la configuración con una cuenta de prueba o pedí a otro staff que confirme lo que ve.
+"""),
+    ("🤖 INVITAR BOTS Y CONECTAR INTEGRACIONES", """
+**INVITAR UN BOT A VBK**
+1. Conseguí el enlace oficial de invitación del desarrollador del bot o abrí la aplicación desde Discord si ofrece esa opción.
+2. Revisá que el nombre y el desarrollador sean los correctos. Evitá enlaces enviados por desconocidos.
+3. En la pantalla de autorización, seleccioná **THE VBK RENAISSANCE**.
+4. Revisá la lista de permisos solicitados. No aceptes permisos que no tengan relación con la función del bot.
+5. Confirmá la autorización y completá el captcha si Discord lo solicita.
+6. Una vez dentro, asignale el rol correspondiente y configurá sus permisos.
+
+**PC Y CELULAR**
+El enlace de invitación puede abrirse desde ambos dispositivos. Si la ventana no carga correctamente en la app, abrilo en el navegador. La selección del servidor y los permisos se revisan en la pantalla de autorización.
+
+**AGREGAR UN BOT A UN CANAL**
+1. Abrí el canal → Editar canal → Permisos.
+2. Agregá el rol del bot o la cuenta del bot.
+3. Permití únicamente lo necesario: ver canal, leer historial, enviar mensajes, insertar enlaces o gestionar mensajes, según su función.
+4. Guardá y probá un comando.
+
+**INVITAR NO ES LO MISMO QUE DAR ADMINISTRADOR**
+Un bot de música, tickets o moderación no necesita automáticamente Administrador. Si el bot requiere gestionar roles, su rol debe estar por encima de los roles que va a asignar, pero siempre debajo de los roles de máxima autoridad.
+
+**SEGURIDAD**
+Nunca compartas tokens, contraseñas ni códigos de autenticación. Un token permite controlar el bot. Si se filtra, regeneralo desde el portal oficial del desarrollador y actualizá la variable secreta en el servicio donde esté alojado. No pegues credenciales en canales de Discord ni capturas públicas.
+"""),
+    ("🛡️ MODERACIÓN, REGISTROS Y RESOLUCIÓN DE PROBLEMAS", """
+**PROCEDIMIENTO DE MODERACIÓN**
+1. Leé el contexto completo antes de actuar.
+2. Comprobá qué regla se habría incumplido.
+3. Guardá evidencia relevante en el canal interno correspondiente, sin difundir datos privados.
+4. Aplicá una medida proporcional a la situación y a las normas del servidor.
+5. Explicá la decisión de forma breve y respetuosa cuando corresponda.
+6. Registrá la acción en `#incident-reports`.
+
+**HERRAMIENTAS HABITUALES**
+• Advertencia: para incumplimientos leves o primera intervención.
+• Timeout: limita temporalmente la posibilidad de enviar mensajes o participar.
+• Expulsión: retira a la persona del servidor; puede volver con invitación si no está baneada.
+• Baneo: impide el acceso al servidor. Reservalo para situaciones justificadas y según las normas.
+• Gestionar mensajes: retirar spam, enlaces maliciosos o contenido que infrinja las reglas.
+
+**REGISTRO DE AUDITORÍA**
+En Configuración del servidor → Registro de auditoría podés revisar acciones administrativas disponibles, quién las realizó y cuándo. El acceso depende del permiso **Ver registro de auditoría**.
+
+**PROBLEMAS FRECUENTES**
+• No puedo crear canales: falta Administrar canales o el rol está limitado.
+• No puedo crear/asignar un rol: falta Administrar roles o el rol objetivo está por encima del tuyo.
+• El bot no aparece: revisá que la invitación haya finalizado y que tenga acceso al servidor.
+• El bot ve el servidor pero no un canal: revisá Ver canal y Leer historial en los permisos del canal.
+• El bot no responde: revisá que esté en línea, sus permisos, comandos disponibles y registros de su alojamiento.
+• Un canal privado se ve públicamente: revisá permisos de categoría, canal, `@everyone` y roles heredados.
+
+**ESCALAMIENTO**
+Si hay dudas, conflictos de permisos o una acción importante, consultá a Head Moderator o Administrator. No borres canales, roles ni registros para ocultar un error. Documentá el problema y pedí revisión.
+
+**CHECKLIST ANTES DE TERMINAR**
+☐ Nombre y categoría correctos.
+☐ Permisos revisados desde una cuenta sin privilegios.
+☐ Staff informado del cambio.
+☐ Bot probado si se agregó una integración.
+☐ Cambio registrado si afecta a la moderación.
+
+*La buena administración no consiste en tener todos los permisos, sino en usarlos con criterio y responsabilidad.*
+""")
+]
 
 def make_embed(title: str, description: str, color: int = PURPLE, key: str = "general"):
     embed = discord.Embed(title=title[:256], description=description[:4000],
@@ -347,6 +525,22 @@ async def publish_all_embeds(guild):
             created += 1
         else:
             updated += 1
+
+    # La guía del staff se publica en varias páginas para no superar
+    # el límite de descripción de un embed de Discord.
+    staff_guide = find_channel(guild, "staff_guide")
+    if staff_guide is None:
+        skipped += len(STAFF_GUIDE_PAGES)
+    else:
+        for index, (title, body) in enumerate(STAFF_GUIDE_PAGES, 1):
+            result = await upsert_embed(
+                staff_guide, f"staff_guide_page_{index:02d}",
+                title, body.strip(), GOLD if index == 1 else LILAC
+            )
+            if result == "created":
+                created += 1
+            else:
+                updated += 1
     return created, updated, skipped
 
 async def build_server(guild: discord.Guild):
