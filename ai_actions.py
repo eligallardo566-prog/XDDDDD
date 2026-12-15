@@ -126,6 +126,183 @@ async def _log_action(guild: discord.Guild, member: discord.Member, action: str,
         print(f"DIOS AI action log warning: {type(exc).__name__}: {exc}")
 
 
+
+_ROLE_DELETE_INTENT = re.compile(
+    r"\b(?:elimin(?:a|á|ar|álo|ala)|borr(?:a|á|ar)|quit(?:a|á|ar)|"
+    r"sac(?:a|á|ar)|retir(?:a|á|ar)|suprim(?:e|í|ir)|delete|remove)\b",
+    re.IGNORECASE,
+)
+_ROLE_DELETE_NEGATION = re.compile(
+    r"\b(?:no|nunca|jamás)\s+(?:quiero\s+)?(?:que\s+)?(?:me\s+)?(?:elimin(?:es|ar)|borr(?:es|ar)|"
+    r"quit(?:es|ar)|saques|retir(?:es|ar)|suprimas)\b|"
+    r"\bno\s+(?:quiero|hace falta|necesito)\b.{0,45}\b(?:elimin|borr|quit|sac|retir|suprim)",
+    re.IGNORECASE,
+)
+_ROLE_MENTION_RE = re.compile(r"<@&(\d{15,22})>")
+
+
+def is_role_deletion_intent(prompt: str) -> bool:
+    text = str(prompt or "")
+    return bool(_ROLE_DELETE_INTENT.search(text)) and not bool(_ROLE_DELETE_NEGATION.search(text))
+
+
+def _mentioned_roles(guild: discord.Guild, prompt: str,
+                     supplied_roles: list[discord.Role] | None = None) -> list[discord.Role]:
+    roles: list[discord.Role] = []
+    seen: set[int] = set()
+    for role in supplied_roles or ():
+        if isinstance(role, discord.Role) and role.guild.id == guild.id and role.id not in seen:
+            roles.append(role)
+            seen.add(role.id)
+    for raw_id in _ROLE_MENTION_RE.findall(str(prompt or "")):
+        role = guild.get_role(int(raw_id))
+        if role and role.id not in seen:
+            roles.append(role)
+            seen.add(role.id)
+    return roles
+
+
+def _role_deletion_block_reason(role: discord.Role, actor: discord.Member,
+                                guild: discord.Guild) -> str | None:
+    if role.is_default():
+        return "El rol `@everyone` está protegido y no se puede eliminar."
+    if role.managed:
+        return "Ese rol está administrado por una integración o servicio de Discord y no se puede eliminar desde DIOS."
+    bot_member = guild.me
+    if bot_member is None or role >= bot_member.top_role:
+        return "La jerarquía de roles impide que DIOS administre ese rol. Colocá el rol de DIOS por encima del rol mencionado."
+    if actor.id != guild.owner_id and role >= actor.top_role:
+        return "Tu jerarquía de roles no permite administrar ese rol."
+    if role.permissions.administrator and actor.id != guild.owner_id:
+        return "Por protección, solo el dueño del servidor puede eliminar un rol que tenga el permiso Administrador."
+    return None
+
+
+class RoleDeletionConfirmationView(discord.ui.View):
+    """Confirmación explícita y vinculada al actor/rol exactos; nunca elimina por IA sola."""
+    def __init__(self, guild_id: int, role_id: int, requester_id: int):
+        super().__init__(timeout=60)
+        self.guild_id = guild_id
+        self.role_id = role_id
+        self.requester_id = requester_id
+        self.message: discord.Message | None = None
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.requester_id:
+            await interaction.response.send_message(
+                "Esta confirmación pertenece a quien solicitó la acción.", ephemeral=True
+            )
+            return False
+        if interaction.guild_id != self.guild_id:
+            await interaction.response.send_message("La confirmación ya no corresponde a este servidor.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="Confirmar eliminación", emoji="🗑️", style=discord.ButtonStyle.danger)
+    async def confirm_delete(self, interaction: discord.Interaction, button: discord.ui.Button):
+        guild = interaction.guild
+        if guild is None or not isinstance(interaction.user, discord.Member):
+            await interaction.response.send_message("No pude verificar el servidor y el usuario.", ephemeral=True)
+            return
+        actor = interaction.user
+        denial = _require_actor_permission(actor, guild, "manage_roles")
+        if denial:
+            await interaction.response.send_message(denial, ephemeral=True)
+            return
+        role = guild.get_role(self.role_id)
+        if role is None:
+            await interaction.response.edit_message(content="ℹ️ El rol ya no existe. No se realizó ningún cambio.", view=None)
+            return
+        blocked = _role_deletion_block_reason(role, actor, guild)
+        if blocked:
+            await interaction.response.send_message(blocked, ephemeral=True)
+            return
+
+        role_name = role.name
+        role_id = role.id
+        try:
+            await role.delete(reason=f"Eliminación confirmada por {actor} ({actor.id}) mediante DIOS")
+        except discord.Forbidden:
+            await interaction.response.send_message(
+                "Discord rechazó la eliminación. Revisá los permisos y la jerarquía del rol de DIOS.", ephemeral=True
+            )
+            return
+        except discord.HTTPException as exc:
+            await interaction.response.send_message(
+                f"Discord no pudo eliminar el rol (HTTP {exc.status}). No puedo confirmar que se haya completado.", ephemeral=True
+            )
+            return
+
+        await _log_action(guild, actor, "delete_role", f"Rol eliminado: {role_name} ({role_id})")
+        try:
+            from dios_features import write_audit
+            await write_audit(guild, "Rol eliminado mediante DIOS", actor.mention,
+                              f"{role_name} ({role_id})", "Eliminación confirmada mediante botón interactivo.")
+        except Exception as exc:
+            print(f"DIOS role deletion audit warning: {type(exc).__name__}: {exc}")
+        await interaction.response.edit_message(
+            content=f"✅ Rol **{discord.utils.escape_markdown(role_name)}** eliminado correctamente. La acción quedó registrada.",
+            view=None,
+        )
+
+    @discord.ui.button(label="Cancelar", emoji="✖️", style=discord.ButtonStyle.secondary)
+    async def cancel_delete(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.edit_message(content="❎ Eliminación cancelada. El rol sigue intacto.", view=None)
+
+    async def on_timeout(self) -> None:
+        for child in self.children:
+            child.disabled = True
+        if self.message:
+            try:
+                await self.message.edit(content="⌛ La confirmación expiró. El rol sigue intacto.", view=self)
+            except discord.HTTPException:
+                pass
+
+
+async def handle_role_deletion_request(destination, guild: discord.Guild, actor: discord.Member,
+                                       prompt: str, supplied_roles: list[discord.Role] | None = None) -> bool:
+    """Intercepta la intención destructiva y exige rol @mencionado + confirmación."""
+    if not is_role_deletion_intent(prompt):
+        return False
+
+    roles = _mentioned_roles(guild, prompt, supplied_roles)
+    if len(roles) == 0:
+        await destination.send(
+            "Para identificar el rol exacto, mencioná el rol con `@` en tu pedido. Ejemplo: **Eliminá el rol @NombreDelRol**. "
+            "Todavía no se modificó nada.",
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        return True
+    if len(roles) > 1:
+        await destination.send(
+            "Mencionaste más de un rol. Enviá un pedido por vez y etiquetá únicamente el rol que querés eliminar. "
+            "Todavía no se modificó nada.",
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        return True
+
+    denial = _require_actor_permission(actor, guild, "manage_roles")
+    if denial:
+        await destination.send(denial, allowed_mentions=discord.AllowedMentions.none())
+        return True
+
+    role = roles[0]
+    blocked = _role_deletion_block_reason(role, actor, guild)
+    if blocked:
+        await destination.send(blocked, allowed_mentions=discord.AllowedMentions.none())
+        return True
+
+    view = RoleDeletionConfirmationView(guild.id, role.id, actor.id)
+    message = await destination.send(
+        f"⚠️ **Confirmación necesaria**\nVas a eliminar permanentemente el rol {role.mention} (**{discord.utils.escape_markdown(role.name)}**). "
+        "Esta acción puede afectar los permisos y las asignaciones de sus miembros.\n\n"
+        "DIOS todavía no eliminó nada. Confirmá únicamente si estás seguro.",
+        view=view,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+    view.message = message
+    return True
+
 def _color(value: str | None) -> discord.Colour:
     if not value:
         return discord.Colour(0x7541A8)

@@ -46,8 +46,13 @@ class DivineSchemaTests(unittest.TestCase):
         expected = {
             "divine_profiles", "divine_daily_progress", "divine_mission_claims",
             "divine_user_badges", "divine_competitive_awards", "divine_recruitment_requests",
+            "divine_member_contributions",
         }
         self.assertTrue(expected.issubset(names))
+        connection.execute(
+            "INSERT INTO divine_member_contributions(guild_id,user_id,recorded_by,title,description,created_at) VALUES(1,2,3,'Prueba','Aporte registrado','now')"
+        )
+        self.assertEqual(connection.execute("SELECT COUNT(*) FROM divine_member_contributions WHERE guild_id=1 AND user_id=2").fetchone()[0], 1)
         connection.execute("INSERT INTO divine_competitive_awards(match_id,guild_id,winner_id,loser_id,awarded_at) VALUES(1,2,3,4,'now')")
         with self.assertRaises(sqlite3.IntegrityError):
             connection.execute("INSERT INTO divine_competitive_awards(match_id,guild_id,winner_id,loser_id,awarded_at) VALUES(1,2,3,4,'later')")

@@ -94,6 +94,12 @@ async def init_divine_db() -> None:
             consented_at TEXT NOT NULL, request_count INTEGER NOT NULL DEFAULT 1,
             last_requested_at TEXT NOT NULL, PRIMARY KEY(guild_id,user_id)
         )""",
+        """CREATE TABLE IF NOT EXISTS divine_member_contributions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+            recorded_by INTEGER NOT NULL, title TEXT NOT NULL,
+            description TEXT NOT NULL, created_at TEXT NOT NULL
+        )""",
     ]
     for sql in statements:
         await execute(sql)
@@ -515,6 +521,46 @@ async def register_divine_commands(bot: discord.Client) -> None:
             return
         await interaction.response.send_message(embed=await make_ranking_embed(interaction.guild.id))
 
+    @bot.tree.command(name="registrar_aporte", description="Registra una contribución verificable de un integrante (staff)")
+    @app_commands.guild_only()
+    @app_commands.describe(
+        miembro="Integrante que realizó el aporte",
+        titulo="Nombre breve del aporte o tarea realizada",
+        descripcion="Aporte público y verificable; no incluyas información privada",
+    )
+    async def registrar_aporte(
+        interaction: discord.Interaction,
+        miembro: discord.Member,
+        titulo: app_commands.Range[str, 3, 100],
+        descripcion: app_commands.Range[str, 8, 800],
+    ):
+        if not interaction.guild or not isinstance(interaction.user, discord.Member) or not _staff_can_manage(interaction.user, interaction.guild):
+            await interaction.response.send_message(
+                "Comando reservado al staff con permiso **Administrar servidor** o **Administrador**.", ephemeral=True
+            )
+            return
+        if miembro.bot:
+            await interaction.response.send_message("Los aportes de este registro corresponden a integrantes humanos del clan.", ephemeral=True)
+            return
+        clean_title = discord.utils.escape_markdown(str(titulo).strip())[:100]
+        clean_description = str(descripcion).strip()[:800]
+        if len(clean_title) < 3 or len(clean_description) < 8:
+            await interaction.response.send_message("Agregá un título y una descripción verificable un poco más completos.", ephemeral=True)
+            return
+        contribution_id = await execute(
+            "INSERT INTO divine_member_contributions(guild_id,user_id,recorded_by,title,description,created_at) VALUES(?,?,?,?,?,?)",
+            (interaction.guild.id, miembro.id, interaction.user.id, clean_title, clean_description, stamp()),
+        )
+        await execute(
+            "INSERT INTO audit_records(guild_id,action,actor,target,details,created_at) VALUES(?,?,?,?,?,?)",
+            (interaction.guild.id, "Aporte VBK registrado", interaction.user.mention, miembro.mention,
+             f"Aporte #{contribution_id}: {clean_title} · {clean_description[:450]}", stamp()),
+        )
+        await interaction.response.send_message(
+            f"✅ Aporte **#{contribution_id}** registrado para {miembro.mention}. DIOS podrá incluirlo en su ficha cuando alguien lo mencione con @.",
+            ephemeral=True,
+        )
+
     @bot.tree.command(name="recompensar_vbk", description="Otorga XP por una contribución destacada (staff)")
     @app_commands.guild_only()
     @app_commands.describe(miembro="Integrante a recompensar", cantidad="Entre 1 y 250 XP", motivo="Motivo verificable de la recompensa")
@@ -586,6 +632,7 @@ async def register_divine_commands(bot: discord.Client) -> None:
             "Insignias entregadas": "SELECT COUNT(*) AS n FROM divine_user_badges WHERE guild_id=?",
             "Invitaciones solicitadas": "SELECT COUNT(*) AS n FROM divine_recruitment_requests WHERE guild_id=?",
             "Resultados recompensados": "SELECT COUNT(*) AS n FROM divine_competitive_awards WHERE guild_id=?",
+            "Aportes documentados": "SELECT COUNT(*) AS n FROM divine_member_contributions WHERE guild_id=?",
         }.items():
             row = await fetchone(sql, (interaction.guild.id,)) or {}
             counts[label] = int(row.get("n", 0))
