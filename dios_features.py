@@ -873,6 +873,14 @@ async def register_listeners(bot: discord.Client) -> None:
         current_stamp = stamp()
         await execute("INSERT INTO activity(guild_id,user_id,message_count,last_message_at) VALUES(?,?,1,?) ON CONFLICT(guild_id,user_id) DO UPDATE SET message_count=message_count+1,last_message_at=excluded.last_message_at", (message.guild.id, message.author.id, current_stamp))
         await execute("INSERT INTO activity_daily(guild_id,user_id,day,messages) VALUES(?,?,?,1) ON CONFLICT(guild_id,user_id,day) DO UPDATE SET messages=messages+1", (message.guild.id, message.author.id, utcnow().date().isoformat()))
+        # Los hilos privados de DIOS se procesan aparte para que el filtro anti-spam
+        # general no copie el contenido de esas conversaciones a registros del staff.
+        if bot.user is not None:
+            from ai_core import is_ai_private_thread_channel, handle_channel_message
+            if await is_ai_private_thread_channel(message):
+                await handle_channel_message(message)
+                return
+
         content = message.content.strip().lower()
         key = (message.guild.id, message.author.id)
         now = time.monotonic()
@@ -895,7 +903,7 @@ async def register_listeners(bot: discord.Client) -> None:
                 try: await message.delete()
                 except discord.HTTPException: pass
             await send_staff_log(message.guild, "🔗 Enlace potencialmente engañoso", f"Se detectó un enlace con patrón sospechoso de {message.author.mention} en {message.channel.mention}. Revisá el caso.")
-        # DIOS 3.0 escucha únicamente el canal configurado por /activar_dios.
+        # DIOS 3.0 procesa solamente los hilos privados que pertenecen al autor.
         # En el resto del servidor conserva las funciones normales de actividad y moderación,
         # pero la IA no responde ni procesa conversaciones.
         if bot.user is not None:
@@ -1041,22 +1049,24 @@ COMMAND_GUIDE_PAGES.extend([
      "El panel web se activa con OAuth2 de Discord y variables de Railway. Cuando está configurado, permite consultar métricas y administrar anuncios, eventos y postulaciones desde el navegador."),
 ])
 
-# DIOS 3.0: comandos de inteligencia artificial, búsqueda y memoria.
+# DIOS 3.0: entrada a conversaciones privadas, búsqueda y memoria.
 COMMAND_GROUPS.append(("🧠 DIOS 3.0 — INTELIGENCIA ARTIFICIAL", [
-    ("/activar_dios", "Crea o configura el único canal público donde responde DIOS."),
-    ("/preguntar", "Hacé una consulta directa dentro del canal exclusivo de DIOS."),
-    ("/buscar", "Busca información actual en internet y resume las fuentes."),
+    ("/activar_dios", "Crea o configura el canal de entrada de DIOS y su panel privado."),
+    ("/conversar", "Abre o recupera tu propio hilo privado con DIOS."),
+    ("/preguntar", "Hacé una consulta directa dentro de tu hilo privado."),
+    ("/buscar", "Busca información actual en internet y resume las fuentes dentro de tu hilo."),
     ("/dios_memoria", "Consulta o borra tu memoria conversacional persistente."),
     ("/dios_staff", "Consulta datos internos resumidos del servidor (solo staff)."),
-    ("「🧠」dios", "Escribí normalmente en este canal; no hace falta mencionar al bot."),
+    ("Botón Abrir mi conversación privada", "Abre tu hilo privado desde el canal de entrada."),
 ]))
 COMMAND_GUIDE_PAGES.append((
     "🧠 DIOS 3.0 — INTELIGENCIA ARTIFICIAL",
-    "**`/activar_dios`** — Crea `「🧠」dios` o configura un canal de texto existente. Solo dueño o usuario con Administrar canales.\n"
-    "**`「🧠」dios`** — Escribí normalmente; DIOS responde a los mensajes de este canal y solo de este canal.\n"
-    "**`/preguntar`** — Hacé una consulta directa a DIOS desde su canal.\n"
-    "**`/buscar`** — Busca en internet y devuelve un resumen con enlaces a las fuentes.\n"
+    "**`/activar_dios`** — Crea `「🧠」dios` o configura un canal de texto existente como entrada de solo lectura. Solo dueño o usuario con Administrar canales; el bot necesita Administrar roles y permisos de hilos.\n"
+    "**`/conversar`** — Abre o recupera tu propio hilo privado. También podés usar el botón del panel en `「🧠」dios`.\n"
+    "**Conversación normal** — Escribí dentro de tu hilo personal. DIOS mantiene la memoria separada por miembro y no responde en conversaciones ajenas.\n"
+    "**`/preguntar`** — Hacé una consulta directa a DIOS desde tu hilo privado.\n"
+    "**`/buscar`** — Busca en internet y devuelve un resumen con enlaces a las fuentes dentro de tu hilo privado.\n"
     "**`/dios_memoria`** — Consultá cuántas intervenciones conserva o borrá tu memoria.\n"
     "**`/dios_staff`** — Consulta con contexto numérico interno, disponible solo para el staff autorizado.\n\n"
-    "Los miembros pueden conversar y buscar información. Las herramientas de creación y edición de canales, categorías, roles y embeds requieren staff y permisos reales de Discord."
+    "Los hilos privados son visibles para sus integrantes y para quienes tengan Administrar hilos según los permisos de Discord."
 ))

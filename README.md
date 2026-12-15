@@ -1,4 +1,4 @@
-# DIOS 2.0 — THE VBK RENAISSANCE
+# DIOS 3.1 — THE VBK RENAISSANCE
 
 Actualización de la aplicación existente, conservando los comandos anteriores y la base SQLite. El bot de Discord y el panel web opcional se ejecutan desde el mismo servicio Railway.
 
@@ -72,16 +72,20 @@ El panel permite ver métricas y postulaciones, publicar en el canal `announceme
 - Validación técnica realizada: compilación de sintaxis Python y comprobación de estructura. Antes de usar el panel web, configurá OAuth2 y probá el login en el dominio de Railway.
 
 
-## DIOS 3.0 — Asistente conversacional en un único canal
+## DIOS 3.0 — Canal de entrada y conversaciones privadas
 
 DIOS 3.0 amplía DIOS 2.0 y conserva los comandos, panel web, módulos, base de datos, guías y automatizaciones existentes.
 
-### Canal exclusivo
-- Ejecutá `/activar_dios` en el servidor. El comando crea o configura `「🧠」dios`.
+### Entrada y conversaciones privadas
+- Ejecutá `/activar_dios` en el servidor. El comando crea o configura `「🧠」dios` como canal de entrada de solo lectura.
 - También podés pasarle un canal de texto existente: `/activar_dios canal:#nombre`.
-- DIOS responde a cada mensaje normal publicado dentro de ese canal. No hace falta mencionarlo.
-- En cualquier otro canal, DIOS no responde con IA. Los comandos `/preguntar`, `/buscar`, `/dios_memoria` y `/dios_staff` también se limitan al canal configurado.
-- El canal se guarda en SQLite y sobrevive a los reinicios de Railway.
+- En el canal se publica un panel con el botón **Abrir mi conversación privada**. Cada miembro obtiene un único hilo privado, separado de los demás. También puede usar `/conversar` para abrir o recuperar su hilo.
+- Discord no informa al bot cuando una persona simplemente abre un canal, así que la entrada se inicia al pulsar el botón o ejecutar `/conversar`, no al mirar el canal. La respuesta efímera entrega el acceso directo al hilo personal.
+- Esta actualización no borra ni vuelve privados los mensajes antiguos que ya estaban publicados en el canal antes del cambio. Si allí había conversaciones públicas anteriores, eliminá esos mensajes manualmente o configurá un canal nuevo y vacío como entrada.
+- DIOS solo procesa mensajes dentro del hilo privado que SQLite tiene asignado al autor. Los mensajes de esos hilos no se copian al registro de anti-spam del staff.
+- Los hilos privados solo son visibles para sus miembros y para quienes tengan **Administrar hilos** (incluidos administradores con permisos equivalentes). Ese acceso privilegiado es una regla de Discord y no puede ocultarse desde el bot.
+- Los comandos `/preguntar` y `/buscar` responden dentro del hilo personal. `/dios_memoria` y `/dios_staff` pueden consultarse desde el canal de entrada o desde el hilo privado.
+- El identificador del hilo de cada miembro se guarda en SQLite y sobrevive a reinicios de Railway. Discord puede archivar hilos inactivos; al pulsar el botón de nuevo, DIOS intenta reabrir el hilo guardado.
 
 ### Detección de rangos y permisos
 - **Miembro:** conversación friendly, consultas y búsqueda web. Sin herramientas de administración.
@@ -103,9 +107,10 @@ El staff autorizado puede pedir en lenguaje natural que DIOS:
 Cada acción vuelve a validar los permisos del usuario y del bot. DIOS registra las operaciones de IA en `web_action_logs`. Las acciones destructivas (como eliminar canales/roles o cambiar permisos críticos) no se exponen como herramientas de chat.
 
 ### Conversación, memoria y búsqueda
-- Conversación natural en el canal exclusivo; no requiere menciones.
-- `/preguntar`: consulta directa desde el canal de DIOS.
-- `/buscar`: búsqueda web manual y resumen con enlaces.
+- Conversación natural dentro del hilo privado individual; no requiere mencionar al bot.
+- `/conversar`: abre o recupera el hilo privado personal.
+- `/preguntar`: consulta directa desde el hilo privado.
+- `/buscar`: búsqueda web manual y resumen con enlaces desde el hilo privado.
 - Búsqueda automática ante consultas de actualidad, noticias, precios o fuentes; el modelo también puede solicitar una búsqueda cuando la necesite.
 - `/dios_memoria`: consulta cuántas intervenciones conserva DIOS o borra tu memoria.
 - `/dios_staff`: consulta con contexto numérico interno del servidor; solo staff autorizado.
@@ -117,15 +122,16 @@ Cada acción vuelve a validar los permisos del usuario y del bot. DIOS registra 
 - `TAVILY_API_KEY`: clave de búsqueda web Tavily.
 - `DIOS_SEARCH_MODE=both`: búsqueda automática y comando manual.
 - `DIOS_AI_CHANNEL_NAME=「🧠」dios`: nombre del canal que crea `/activar_dios` si todavía no existe.
+- `DIOS_AI_MAX_CONCURRENT=3`: máximo de respuestas de IA procesadas al mismo tiempo (valor configurable entre 1 y 8).
 
 Conservá `DISCORD_TOKEN` y `DIOS_DB_PATH=/app/data/dios.sqlite3`. El volumen de Railway debe seguir montado en `/app/data` para que la memoria y el canal activo sobrevivan a los reinicios.
 
 ### Instalación
 1. Reemplazá los archivos del repositorio por los de esta versión y hacé Commit.
 2. En Railway agregá `GROQ_API_KEY` y `TAVILY_API_KEY` en Variables. Configurá `DIOS_AI_MODEL=openai/gpt-oss-120b`.
-3. Confirmá que el volumen esté montado en `/app/data` y que el bot tenga permisos para ver/enviar mensajes. Para crear el canal, también necesita **Administrar canales**.
+3. Confirmá que el volumen esté montado en `/app/data`. Para crear el canal, el bot necesita **Administrar canales**. Para preparar los permisos del canal, necesita **Administrar roles**. En el canal de entrada debe poder ver y enviar mensajes, crear hilos privados, enviar mensajes en hilos, administrar hilos y administrar mensajes (para invitar al usuario al hilo privado).
 4. Confirmá que Message Content Intent siga habilitado en Discord Developer Portal.
-5. Desplegá la versión y ejecutá `/activar_dios` una sola vez.
-6. Probá escribiendo `Hola DIOS` directamente en `「🧠」dios`; luego probá una solicitud administrativa desde una cuenta staff con permisos reales.
+5. Desplegá la versión y ejecutá `/activar_dios` una vez para actualizar permisos y publicar el panel. El canal principal quedará en solo lectura para los miembros.
+6. Probá el botón **Abrir mi conversación privada** o `/conversar`. Escribí dentro del hilo que se genere y comprobá con otra cuenta que los dos hilos no se pueden ver entre sí.
 
 **Nota:** DIOS puede mantener conversaciones y contexto, pero sigue siendo un asistente de IA, no una conciencia real. No puede operar fuera de las capacidades y permisos que Discord y sus servicios de API le conceden.
