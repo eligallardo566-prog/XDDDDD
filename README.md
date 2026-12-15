@@ -112,8 +112,8 @@ Cada acción vuelve a validar los permisos del usuario y del bot. DIOS registra 
 - Memoria persistente SQLite, individual por usuario y servidor, limitada a las 24 intervenciones recientes.
 
 ### Variables nuevas de Railway
-- `OPENAI_API_KEY`: clave de API de OpenAI. La suscripción de ChatGPT no incluye automáticamente crédito de API.
-- `DIOS_AI_MODEL`: modelo de API, por defecto `gpt-5.6-terra`.
+- `GROQ_API_KEY`: clave privada de Groq; guardarla únicamente en Railway Variables.
+- `DIOS_AI_MODEL`: modelo de API, por defecto `openai/gpt-oss-120b`.
 - `TAVILY_API_KEY`: clave de búsqueda web Tavily.
 - `DIOS_SEARCH_MODE=both`: búsqueda automática y comando manual.
 - `DIOS_AI_CHANNEL_NAME=「🧠」dios`: nombre del canal que crea `/activar_dios` si todavía no existe.
@@ -122,7 +122,7 @@ Conservá `DISCORD_TOKEN` y `DIOS_DB_PATH=/app/data/dios.sqlite3`. El volumen de
 
 ### Instalación
 1. Reemplazá los archivos del repositorio por los de esta versión y hacé Commit.
-2. En Railway agregá `OPENAI_API_KEY` y `TAVILY_API_KEY` en Variables. Si quedó configurado el valor anterior `DIOS_AI_MODEL=gpt-4o-mini`, cambialo a `gpt-5.6-terra`.
+2. En Railway agregá `GROQ_API_KEY` y `TAVILY_API_KEY` en Variables. Configurá `DIOS_AI_MODEL=openai/gpt-oss-120b`.
 3. Confirmá que el volumen esté montado en `/app/data` y que el bot tenga permisos para ver/enviar mensajes. Para crear el canal, también necesita **Administrar canales**.
 4. Confirmá que Message Content Intent siga habilitado en Discord Developer Portal.
 5. Desplegá la versión y ejecutá `/activar_dios` una sola vez.

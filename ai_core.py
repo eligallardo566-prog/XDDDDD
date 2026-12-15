@@ -18,8 +18,8 @@ from ai_prompts import SYSTEM_PROMPT
 from ai_search import web_search
 from storage import execute, fetchone
 
-OPENAI_URL = "https://api.openai.com/v1/chat/completions"
-MODEL = os.getenv("DIOS_AI_MODEL", "gpt-5.6-terra")
+GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+MODEL = os.getenv("DIOS_AI_MODEL", "openai/gpt-oss-120b")
 SEARCH_MODE = os.getenv("DIOS_SEARCH_MODE", "both").lower()
 AI_CHANNEL_NAME = os.getenv("DIOS_AI_CHANNEL_NAME", "「🧠」dios")
 _locks: dict[tuple[int, int], asyncio.Lock] = {}
@@ -90,22 +90,21 @@ async def _build_staff_context(guild_id: int) -> str:
 
 
 async def _request_openai(messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[str, Any]:
-    key = os.getenv("OPENAI_API_KEY")
+    key = os.getenv("GROQ_API_KEY")
     if not key:
-        raise RuntimeError("Falta OPENAI_API_KEY en las variables de Railway.")
+        raise RuntimeError("Falta GROQ_API_KEY en las variables de Railway.")
     timeout = aiohttp.ClientTimeout(total=55)
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
     payload: dict[str, Any] = {
         "model": MODEL,
         "messages": messages,
-        "reasoning_effort": "none",
         "max_completion_tokens": 1000,
     }
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = "auto"
     async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.post(OPENAI_URL, headers=headers, json=payload) as response:
+        async with session.post(GROQ_URL, headers=headers, json=payload) as response:
             if response.status != 200:
                 # Evitar imprimir o devolver información sensible del proveedor.
                 body = (await response.text())[:350]
@@ -369,7 +368,7 @@ async def register_ai_commands(bot: discord.Client) -> None:
             await send_answer(interaction.followup, interaction.guild, interaction.user, consulta, force_search=True)
         except Exception as exc:
             print(f"DIOS search slash error: {type(exc).__name__}: {exc}")
-            await interaction.followup.send("⚠️ La búsqueda no pudo completarse. Revisá TAVILY_API_KEY y OPENAI_API_KEY.", ephemeral=True)
+            await interaction.followup.send("⚠️ La búsqueda no pudo completarse. Revisá TAVILY_API_KEY y GROQ_API_KEY.", ephemeral=True)
 
     @bot.tree.command(name="dios_memoria", description="Consulta o borra tu memoria conversacional de DIOS")
     @app_commands.guild_only()

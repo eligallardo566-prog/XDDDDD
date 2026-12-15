@@ -672,8 +672,8 @@ class VBKBot(discord.Client):
         await register_commands(self, STAFF_GUIDE_PAGES)
         await register_v2_commands(self)
         await register_ai_commands(self)
-        if not os.getenv("OPENAI_API_KEY"):
-            print("DIOS 3.0: falta OPENAI_API_KEY; los comandos de IA no estarán activos hasta configurarla.")
+        if not os.getenv("GROQ_API_KEY"):
+            print("DIOS 3.0: falta GROQ_API_KEY; los comandos de IA no estarán activos hasta configurarla.")
         if not os.getenv("TAVILY_API_KEY"):
             print("DIOS 3.0: falta TAVILY_API_KEY; la búsqueda web no estará disponible hasta configurarla.")
         await register_listeners(self)
