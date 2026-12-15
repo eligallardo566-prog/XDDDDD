@@ -1,0 +1,24 @@
+VBK DIVINE SYSTEM 4.1 — ACTUALIZACIÓN DE RESILIENCIA GROQ
+
+INSTALACIÓN
+1. Descargá y extraé este ZIP.
+2. Subí TODO el contenido de la carpeta al repositorio GitHub, en la raíz, reemplazando los archivos existentes.
+3. Conservá las variables de Railway: DISCORD_TOKEN, GROQ_API_KEY, TAVILY_API_KEY y DIOS_DB_PATH.
+4. No borres ni recrees el volumen /app/data. No borres dios.sqlite3.
+5. Esperá a que Railway termine el despliegue y revisá los logs.
+
+CAMBIOS
+- Cola global: una conversación de IA a la vez para reducir los picos de TPM.
+- Reintentos automáticos al recibir HTTP 429, respetando el tiempo que informa Groq.
+- Hasta 3 intentos por defecto.
+- Menos memoria histórica, resultados web, texto de herramientas y tokens de respuesta.
+- Mensajes específicos cuando Groq mantiene el límite temporal.
+- Conserva hilos privados, memoria SQLite, inteligencia por mención @usuario, gestión confirmada de roles y módulos DIVINE.
+
+CONFIGURACIÓN OPCIONAL
+DIOS_AI_MAX_COMPLETION_TOKENS=650
+DIOS_GROQ_RETRY_ATTEMPTS=3
+La antigua DIOS_AI_MAX_CONCURRENT deja de controlar la concurrencia; puede quedar en Railway sin afectar el código.
+
+VALIDACIÓN
+Compilación de sintaxis y 15 pruebas unitarias completadas. No se realizó un despliegue real contra Discord, GitHub o Railway desde este entorno.

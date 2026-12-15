@@ -1,8 +1,8 @@
-VBK DIVINE SYSTEM 4.0 FOUNDATION
-Base: DIOS 3.1 GROQ + private conversations
+VBK DIVINE SYSTEM 4.1 · GROQ RESILIENCE
+Base: VBK DIVINE SYSTEM 4.0 + MEMBER INTELLIGENCE / ROLE PATCH
 Runtime: Python 3.12 / discord.py 2.x
-Persistence: existing SQLite database on Railway Volume
-Modules: DIOS CORE, profiles, XP, levels, badges, daily missions, ranking, competitive awards, recruitment presentation, web metrics and visual identity
-Recruitment: opt-in presentation and invite link; no unsolicited promotional DMs
-Validation: Python syntax compilation, four unit tests, 72 unique slash commands, additive schema and ZIP integrity
-Live Discord/Railway deployment: not performed in this environment
+AI provider: Groq OpenAI-compatible chat completions
+Resilience: serialized conversation queue, HTTP 429 retry-after parsing, bounded retries, compacted context and tool loops
+Persistence: existing SQLite database on Railway Volume; no destructive migration
+Features retained: DIOS CORE, private threads, member mention intelligence, confirmed role deletion, profiles, XP, levels, badges, missions, competitive awards, recruitment opt-in, web metrics and visual identity
+Validation: Python syntax compilation, unit tests, ZIP integrity; no live Discord/Railway deployment performed

@@ -1,4 +1,4 @@
-# VBK DIVINE SYSTEM 4.0 FOUNDATION
+# VBK DIVINE SYSTEM 4.1 · GROQ RESILIENCE
 
 **THE VBK RENAISSANCE · Fuerza · Lealtad · Victoria**
 
@@ -25,7 +25,7 @@ VBK DIVINE SYSTEM es la capa de ecosistema que amplía DIOS 3.1 GROQ sin reempla
 5. Conservá las variables actuales de Railway y el valor real de `GROQ_API_KEY` y `TAVILY_API_KEY`. No pegues claves en GitHub.
 6. Hacé `Commit changes` en GitHub y comprobá el despliegue de Railway.
 7. Al iniciar, el módulo crea sus tablas con `CREATE TABLE IF NOT EXISTS`; no elimina ni reconstruye tablas anteriores.
-8. Si existe el canal `announcements` y DIOS tiene permisos para publicar, el bot anuncia VBK DIVINE SYSTEM 4.0 una sola vez. El comando `/publicar_actualizacion_dios` permite republicarlo con `forzar=true`.
+8. El comunicado de lanzamiento del ecosistema 4.0 permanece sin cambios. El ajuste 4.1 optimiza la IA y no vuelve a publicar anuncios automáticamente; `/publicar_actualizacion_dios` conserva su funcionamiento habitual.
 
 GitHub guarda el código. El volumen de Railway guarda los datos de ejecución. Son cosas distintas.
 
@@ -40,9 +40,22 @@ Requeridas para el bot y la IA:
 - `TAVILY_API_KEY`: clave de búsqueda web.
 - `DIOS_SEARCH_MODE=both`.
 - `DIOS_AI_CHANNEL_NAME=「🧠」dios`.
-- `DIOS_AI_MAX_CONCURRENT=3`: entre 1 y 8 solicitudes de IA simultáneas.
+- `DIOS_AI_MAX_COMPLETION_TOKENS=650`: máximo de tokens de respuesta por llamada (valor predeterminado).
+- `DIOS_GROQ_RETRY_ATTEMPTS=3`: intentos totales cuando Groq responde HTTP 429.
+
+DIOS usa una cola global de una conversación de IA por vez para evitar ráfagas que agoten el límite TPM. La variable antigua `DIOS_AI_MAX_CONCURRENT` ya no controla la concurrencia y puede eliminarse de Railway; no hace falta tocar las claves ni recrear el volumen.
 
 Panel web opcional (mantené las variables si ya lo configuraste): `WEB_PANEL_ENABLED`, `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_REDIRECT_URI`, `SESSION_SECRET` y `WEB_COOKIE_SECURE`.
+
+## Resiliencia de Groq (4.1)
+
+- Si Groq devuelve HTTP 429, DIOS lee `Retry-After` o el tiempo indicado en el cuerpo y reintenta automáticamente (hasta 3 intentos por defecto).
+- Las consultas se procesan en una cola global para evitar picos simultáneos de tokens por minuto.
+- El contexto enviado al modelo se acotó: memoria reciente, resultados web, notas internas y respuestas de herramientas.
+- El máximo de respuesta predeterminado bajó a 650 tokens para evitar generaciones excesivamente largas.
+- Si Groq sigue limitando después de los reintentos, DIOS muestra un mensaje específico de límite TPM, en vez de decir que revisen las claves.
+
+Esto reduce los errores por picos de consumo; el límite TPM sigue perteneciendo a Groq y una consulta puede tener que esperar si la cuota del proveedor continúa ocupada.
 
 ## Permisos e intents
 

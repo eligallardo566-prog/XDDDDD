@@ -72,3 +72,38 @@ class RoleMentionIntentTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class GroqRateLimitRetryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        source = ROOT / "ai_core.py"
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "_groq_retry_delay"
+        )
+        namespace = {"re": re, "Any": object}
+        module = ast.Module(body=[function], type_ignores=[])
+        exec(compile(module, str(source), "exec"), namespace)
+        cls.retry_delay = staticmethod(namespace["_groq_retry_delay"])
+
+    def test_reads_groq_body_retry_seconds(self):
+        delay = self.retry_delay({}, '{"message":"Please try again in 14.2875s"}', 0)
+        self.assertAlmostEqual(delay, 14.2875)
+
+    def test_reads_retry_after_header(self):
+        self.assertEqual(self.retry_delay({"Retry-After": "8"}, "", 0), 8.0)
+
+    def test_caps_extreme_retry_time(self):
+        self.assertEqual(self.retry_delay({}, "try again in 999s", 0), 35.0)
+
+    def test_uses_backoff_when_provider_omits_retry_time(self):
+        self.assertEqual(self.retry_delay({}, "rate limited", 1), 6.0)
+
+    def test_request_is_serialized_and_retried(self):
+        source = (ROOT / "ai_core.py").read_text(encoding="utf-8")
+        self.assertIn("async with _GROQ_REQUEST_LOCK", source)
+        self.assertIn("if response.status == 429", source)
+        self.assertIn("GROQ_RATE_LIMIT", source)
+        self.assertIn('MAX_COMPLETION_TOKENS = _bounded_env_int("DIOS_AI_MAX_COMPLETION_TOKENS", 650, 300, 900)', source)
+
