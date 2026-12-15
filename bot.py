@@ -1,13 +1,15 @@
 import os
 import discord
 from discord import app_commands
+from storage import init_db
+from dios_features import register_commands, register_listeners
 
 # ============================================================
 # THE VBK RENAISSANCE | ULTIMATE PLAYGROUNDS
 # Archivo único: bot.py
 # Railway variable: DISCORD_TOKEN
-# Discord Developer Portal: activar Server Members Intent
-# Comandos: /armar_server, /actualizar_embeds, /crear_guia_staff y /crear_guia_roles
+# Discord Developer Portal: activar Server Members, Message Content y Presence Intents
+# Comandos base: /armar_server, /actualizar_embeds, /crear_guia_staff; DIOS agrega comandos de administración, clan, torneos y comunidad
 # ============================================================
 
 CLAN_NAME = "THE VBK RENAISSANCE"
@@ -113,131 +115,6 @@ ROLE_GUIDE = (
     "**IMPORTANTE:** el rango no determina el valor de una persona. Los ascensos se basan en confianza, "
     "responsabilidad, conducta y contribución. Los roles se asignan manualmente por el liderazgo."
 )
-
-
-ROLE_LIMITS_PAGES = [
-    ("⚜️ THE VBK RANK SYSTEM — JERARQUÍA Y AUTORIDAD", """
-**ORDEN OFICIAL — DE MAYOR A MENOR**
-
-1. 👑 **Owner**
-2. ⚜️ **Administrator**
-3. 🛡️ **Head Moderator**
-4. 🔨 **Moderator**
-5. 🧪 **Trial Moderator**
-6. 🎉 **Event Manager**
-7. 🤝 **Diplomat**
-8. ⚔️ **Elite Member**
-9. 🗡️ **Member**
-10. 🌑 **Trial Member**
-11. 🤖 **Bots**
-
-**¿PARA QUÉ EXISTE ESTA JERARQUÍA?**
-Cada rango tiene una función distinta. Tener un rango no autoriza a realizar tareas que no corresponden a sus permisos ni a pasar por encima de la cadena de mando.
-
-**REGLAS GENERALES**
-• Respetar a los miembros y al resto del equipo, sin importar el rango.
-• Usar los permisos solo para tareas relacionadas con VBK.
-• Evitar decisiones impulsivas o represalias personales.
-• Registrar y comunicar las acciones importantes de moderación.
-• Si una situación supera la autoridad propia, detenerse y escalarla al rango correspondiente.
-
-Los permisos listados en esta guía son los configurados por el bot al crear los roles. Los permisos adicionales de canales, categorías o integraciones pueden modificar lo que alguien puede hacer en un espacio concreto.
-"""),
-    ("👑 OWNER & ⚜️ ADMINISTRATOR — DIRECCIÓN Y GESTIÓN", """
-👑 **OWNER — Máxima autoridad interna del clan**
-
-**Responsabilidades:** definir la dirección de VBK, establecer objetivos, tomar decisiones finales sobre la organización y supervisar al equipo de liderazgo.
-
-**Permisos configurados:** `Administrator` de Discord, que concede acceso administrativo amplio a nivel de servidor.
-
-**Límites y criterio:** el rol llamado Owner dentro de VBK no reemplaza al propietario real de Discord. La propiedad técnica del servidor sigue perteneciendo a la cuenta que figura como dueña en Discord. Incluso con permisos amplios, las acciones deben respetar las reglas de Discord y los acuerdos internos.
-
-⚜️ **ADMINISTRATOR — Administración general**
-
-**Responsabilidades:** mantener la estructura del servidor, coordinar la administración, revisar permisos y roles, resolver problemas administrativos y supervisar el funcionamiento general.
-
-**Permisos configurados:** Administrar servidor, administrar roles, administrar canales, ver registro de auditoría, gestionar mensajes, gestionar webhooks, expulsar miembros, banear miembros, moderar miembros, gestionar apodos y gestionar eventos.
-
-**Límites:** no tiene el permiso `Administrator` por defecto. Debe respetar la autoridad del Owner y comunicar cambios importantes. Los permisos de Discord siguen sujetos a la jerarquía de roles: no puede gestionar roles que estén por encima del rol más alto que tenga asignado.
-"""),
-    ("🛡️ HEAD MODERATOR, 🔨 MODERATOR & 🧪 TRIAL MODERATOR", """
-🛡️ **HEAD MODERATOR — Coordinación de moderación**
-
-**Responsabilidades:** organizar al equipo de moderación, orientar a los moderadores, revisar reportes complejos, supervisar la aplicación de las reglas y elevar al liderazgo los casos delicados.
-
-**Permisos configurados:** ver registro de auditoría, gestionar mensajes, expulsar miembros, moderar miembros, gestionar apodos y gestionar hilos.
-
-**Límites:** no tiene configurados permisos para administrar el servidor, canales, roles, webhooks ni banear miembros. Coordina la moderación, pero no sustituye al Owner o Administrator en decisiones administrativas.
-
-🔨 **MODERATOR — Moderación diaria**
-
-**Responsabilidades:** atender reportes, mantener el orden, intervenir ante spam o conflictos y aplicar las medidas de moderación que correspondan.
-
-**Permisos configurados:** gestionar mensajes, expulsar miembros, moderar miembros y gestionar hilos.
-
-**Límites:** no tiene configurados permisos para banear, administrar roles, administrar canales ni cambiar la configuración general del servidor. Los casos graves, repetidos o dudosos deben elevarse a Head Moderator o Administrator.
-
-🧪 **TRIAL MODERATOR — Moderador en formación**
-
-**Responsabilidades:** aprender los procedimientos, observar casos, ayudar con el orden y actuar bajo supervisión del equipo de moderación.
-
-**Permisos configurados:** gestionar mensajes y moderar miembros.
-
-**Límites:** no tiene configurado el permiso de expulsar o banear, ni administrar roles, canales o servidor. Debe consultar a un Moderator o Head Moderator antes de tomar decisiones que excedan sus permisos o experiencia.
-"""),
-    ("🎉 EVENT MANAGER & 🤝 DIPLOMAT — EVENTOS Y RELACIONES", """
-🎉 **EVENT MANAGER — Organización de actividades**
-
-**Responsabilidades:** proponer, preparar y coordinar eventos, torneos, entrenamientos especiales y actividades comunitarias. Comunicar fechas, reglas y resultados de forma clara.
-
-**Permisos configurados:** gestionar eventos y crear eventos.
-
-**Límites:** no tiene permisos administrativos de moderación, gestión de roles o canales por el solo hecho de ser Event Manager. Si durante una actividad surge un conflicto, debe pedir apoyo al equipo de moderación.
-
-🤝 **DIPLOMAT — Representación y alianzas**
-
-**Responsabilidades:** mantener contacto respetuoso con otros clanes, recibir propuestas, transmitir información y coordinar conversaciones diplomáticas autorizadas.
-
-**Permisos configurados:** ninguno adicional a nivel del rol.
-
-**Límites:** no puede confirmar alianzas, prometer acuerdos, hablar en nombre definitivo del liderazgo ni modificar condiciones oficiales sin autorización expresa de Owner o Administrator. Debe comunicar las propuestas y esperar confirmación antes de presentarlas como acuerdos cerrados.
-"""),
-    ("⚔️ ELITE MEMBER, 🗡️ MEMBER, 🌑 TRIAL MEMBER & 🤖 BOTS", """
-⚔️ **ELITE MEMBER — Miembro destacado**
-
-**Responsabilidades:** representar los valores del clan, aportar experiencia, ayudar a otros miembros y mantener una conducta ejemplar.
-
-**Permisos configurados:** ninguno adicional a nivel del rol.
-
-**Límites:** ser Elite Member no otorga autoridad de moderación ni permite sancionar, expulsar, cambiar roles o hablar oficialmente por el liderazgo.
-
-🗡️ **MEMBER — Integrante oficial**
-
-**Responsabilidades:** participar en la comunidad, respetar las reglas, colaborar en actividades y representar al clan de manera responsable.
-
-**Permisos configurados:** ninguno adicional a nivel del rol.
-
-**Límites:** no posee autoridad administrativa o de moderación por el solo hecho de ser miembro.
-
-🌑 **TRIAL MEMBER — Aspirante**
-
-**Responsabilidades:** conocer la comunidad, participar en el proceso de prueba, aprender las reglas y demostrar compañerismo, compromiso y juego limpio.
-
-**Permisos configurados:** ninguno adicional a nivel del rol.
-
-**Límites:** todavía está en etapa de evaluación. No representa oficialmente al clan en acuerdos ni toma decisiones administrativas.
-
-🤖 **BOTS — Identificación de cuentas automatizadas**
-
-**Función:** identificar visualmente a los bots del servidor.
-
-**Permisos configurados:** ninguno adicional a nivel del rol.
-
-**Límites:** este rol identificador no concede permisos automáticamente. Cada integración o bot necesita permisos propios, revisados y limitados a lo que realmente utiliza.
-
-**IMPORTANTE:** los permisos efectivos también dependen de los permisos de canal, categoría, otros roles y de la jerarquía de Discord. Si alguien puede hacer algo por otro rol o por una configuración de canal, eso no significa que este rango tenga ese permiso por sí mismo.
-""")
-]
 
 PRESENTATION = (
     "**A NEW ERA. A NEW LEGACY.**\n\n"
@@ -782,10 +659,15 @@ class VBKBot(discord.Client):
     def __init__(self):
         intents = discord.Intents.default()
         intents.members = True
+        intents.presences = True
+        intents.message_content = True
         super().__init__(intents=intents)
         self.tree = app_commands.CommandTree(self)
 
     async def setup_hook(self):
+        await init_db()
+        await register_commands(self, STAFF_GUIDE_PAGES)
+        await register_listeners(self)
         guild = discord.Object(id=GUILD_ID)
         self.tree.copy_global_to(guild=guild)
         synced = await self.tree.sync(guild=guild)
@@ -959,90 +841,6 @@ async def crear_guia_staff(interaction: discord.Interaction):
             ephemeral=True)
     except Exception as exc:
         print(f"Error creando la guía del staff: {type(exc).__name__}: {exc}")
-        await interaction.followup.send(
-            f"⚠️ No se pudo completar la guía: `{type(exc).__name__}: {exc}`.",
-            ephemeral=True)
-
-
-@bot.tree.command(name="crear_guia_roles",
-                  description="Crea el canal público con funciones, permisos y límites de cada rango VBK")
-@app_commands.guild_only()
-async def crear_guia_roles(interaction: discord.Interaction):
-    """Crea/actualiza únicamente el canal público de jerarquía y límites de roles."""
-    if interaction.guild_id != GUILD_ID:
-        await interaction.response.send_message(
-            "Este comando está disponible únicamente en el servidor oficial de VBK.",
-            ephemeral=True)
-        return
-
-    guild = interaction.guild
-    authorized_names = {role.name for role in staff_role_list(guild)}
-    is_staff = interaction.user.guild_permissions.administrator or any(
-        role.name in authorized_names for role in interaction.user.roles)
-    if not is_staff:
-        await interaction.response.send_message(
-            "Este comando es exclusivo para Owner y el staff autorizado.", ephemeral=True)
-        return
-
-    me = guild.me
-    if me is None or not me.guild_permissions.manage_channels:
-        await interaction.response.send_message(
-            "Al bot le falta el permiso **Administrar canales**.", ephemeral=True)
-        return
-    if not (me.guild_permissions.send_messages and me.guild_permissions.embed_links
-            and me.guild_permissions.read_message_history):
-        await interaction.response.send_message(
-            "Al bot le faltan permisos para publicar y actualizar los embeds: "
-            "**Enviar mensajes**, **Insertar enlaces** y **Leer historial de mensajes**.",
-            ephemeral=True)
-        return
-
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    try:
-        staff_roles = staff_role_list(guild)
-        category_name = "╭・✦ START HERE"
-        category = discord.utils.get(guild.categories, name=category_name)
-        if category is None:
-            category = await guild.create_category(
-                category_name,
-                reason="Crear categoría pública de inicio para la guía de rangos VBK")
-            category_status = "creada"
-        else:
-            category_status = "ya existía"
-
-        channel_name = "「⚖️」role-limits"
-        channel, created = await get_or_create_text_channel(
-            category, channel_name, "role_limits",
-            "Guía pública de la jerarquía VBK: funciones, permisos configurados, límites y cadena de responsabilidad.",
-            make_overwrites(guild, staff_roles, "read_only"))
-
-        published = updated = 0
-        for index, (title, body) in enumerate(ROLE_LIMITS_PAGES, 1):
-            result = await upsert_embed(
-                channel, f"role_limits_page_{index:02d}", title, body.strip(),
-                GOLD if index == 1 else LILAC)
-            if result == "created":
-                published += 1
-            else:
-                updated += 1
-
-        await interaction.followup.send(
-            "⚖️ **GUÍA DE ROLES VBK LISTA**\n\n"
-            f"• Categoría **{category_name}**: {category_status}.\n"
-            f"• Canal {channel.mention}: {'creado' if created else 'actualizado'}.\n"
-            f"• Páginas nuevas: **{published}**.\n"
-            f"• Páginas actualizadas: **{updated}**.\n\n"
-            "El canal es visible para la comunidad. Los miembros pueden leerlo y el staff autorizado puede publicar. "
-            "Este comando no modifica los roles ni el resto de los canales.",
-            ephemeral=True)
-    except discord.Forbidden:
-        await interaction.followup.send(
-            "Discord rechazó la operación. Revisá que el rol del bot tenga "
-            "**Administrar canales**, **Enviar mensajes**, **Insertar enlaces** y "
-            "**Leer historial**, y que esté ubicado correctamente en la jerarquía.",
-            ephemeral=True)
-    except Exception as exc:
-        print(f"Error creando la guía de roles: {type(exc).__name__}: {exc}")
         await interaction.followup.send(
             f"⚠️ No se pudo completar la guía: `{type(exc).__name__}: {exc}`.",
             ephemeral=True)
