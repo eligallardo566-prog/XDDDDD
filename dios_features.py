@@ -29,6 +29,11 @@ ROLE_NAMES = [
 STAFF_NAMES = set(ROLE_NAMES[:7])
 recent_messages: dict[tuple[int, int], deque] = defaultdict(lambda: deque(maxlen=8))
 spam_notice_at: dict[tuple[int, int], float] = {}
+ANTI_SPAM_CONFIG = {"enabled": True, "repeat_limit": 4, "window_seconds": 12}
+
+
+def set_anti_spam_config(enabled: bool, repeat_limit: int, window_seconds: int) -> None:
+    ANTI_SPAM_CONFIG.update({"enabled": enabled, "repeat_limit": repeat_limit, "window_seconds": window_seconds})
 
 
 def utcnow() -> datetime:
@@ -282,6 +287,18 @@ class ControlPanelView(discord.ui.View):
     @discord.ui.button(label="Sistema y estadísticas", emoji="⚙️", style=discord.ButtonStyle.success, custom_id="dios:panel:system", row=2)
     async def system(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self.show_group(interaction, 4)
+
+    @discord.ui.button(label="Identidad", emoji="🪪", style=discord.ButtonStyle.secondary, custom_id="dios:panel:identity", row=3)
+    async def identity(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self.show_group(interaction, 5)
+
+    @discord.ui.button(label="Reclutamiento", emoji="📨", style=discord.ButtonStyle.secondary, custom_id="dios:panel:recruitment", row=3)
+    async def recruitment(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self.show_group(interaction, 6)
+
+    @discord.ui.button(label="Seguridad y datos", emoji="🛡️", style=discord.ButtonStyle.secondary, custom_id="dios:panel:security", row=4)
+    async def security_data(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self.show_group(interaction, 7)
 
 
 async def register_commands(bot: discord.Client, staff_guide_pages=None) -> None:
@@ -721,7 +738,7 @@ async def register_commands(bot: discord.Client, staff_guide_pages=None) -> None
     async def calendario(interaction: discord.Interaction):
         now = stamp()
         tournaments = await fetchall("SELECT id,name,event_at,mode FROM tournaments WHERE guild_id=? AND status='abierto' AND event_at>=? ORDER BY event_at LIMIT 8", (interaction.guild.id, now))
-        events = await fetchall("SELECT id,name,event_at,description FROM events WHERE guild_id=? AND event_at>=? ORDER BY event_at LIMIT 8", (interaction.guild.id, now))
+        events = await fetchall("SELECT id,name,event_at,description FROM events WHERE guild_id=? AND status='abierto' AND event_at>=? ORDER BY event_at LIMIT 8", (interaction.guild.id, now))
         lines = [f"🏆 **Torneo #{r['id']} · {r['name']}** — {fmt_date(r['event_at'])} ({r['mode']})" for r in tournaments]
         lines += [f"⚔️ **Evento #{r['id']} · {r['name']}** — {fmt_date(r['event_at'])}\n{r['description'][:140]}" for r in events]
         await interaction.response.send_message(embed=make_embed("📅 CALENDARIO VBK", "\n\n".join(lines) or "No hay actividades futuras registradas.", LILAC, "calendar"))
@@ -861,8 +878,8 @@ async def register_listeners(bot: discord.Client) -> None:
         now = time.monotonic()
         bucket = recent_messages[key]
         bucket.append((content, now))
-        repeated = [entry for entry in bucket if entry[0] == content and now - entry[1] <= 12]
-        if content and len(content) > 4 and len(repeated) >= 4 and now - spam_notice_at.get(key, 0) > 15:
+        repeated = [entry for entry in bucket if entry[0] == content and now - entry[1] <= ANTI_SPAM_CONFIG["window_seconds"]]
+        if ANTI_SPAM_CONFIG["enabled"] and content and len(content) > 4 and len(repeated) >= ANTI_SPAM_CONFIG["repeat_limit"] and now - spam_notice_at.get(key, 0) > 15:
             spam_notice_at[key] = now
             perms = message.channel.permissions_for(message.guild.me)
             if perms.manage_messages:
@@ -916,7 +933,7 @@ async def register_listeners(bot: discord.Client) -> None:
         await bot.wait_until_ready()
         for guild in bot.guilds:
             now = utcnow()
-            upcoming = await fetchall("SELECT * FROM events WHERE guild_id=? AND reminded=0", (guild.id,))
+            upcoming = await fetchall("SELECT * FROM events WHERE guild_id=? AND reminded=0 AND status='abierto'", (guild.id,))
             for event in upcoming:
                 try: event_at = datetime.fromisoformat(event['event_at'])
                 except ValueError: continue
@@ -939,6 +956,15 @@ async def register_listeners(bot: discord.Client) -> None:
                     await send_staff_log(guild, "🌙 Revisión de inactividad", "Miembros sin mensajes registrados en los últimos 30 días:\n" + "\n".join(f"• <@{r['user_id']}> — último registro {fmt_date(r['last_message_at'])}" for r in inactive))
                 await execute("INSERT INTO settings(guild_id,key,value) VALUES(?,?,?) ON CONFLICT(guild_id,key) DO UPDATE SET value=excluded.value", (guild.id, "last_inactive_notice", today))
 
+    # Cargar configuración persistida del filtro anti-spam.
+    stored = await fetchall("SELECT key,value FROM settings WHERE guild_id=? AND key LIKE 'security_spam_%'", (GUILD_ID,))
+    config = {row["key"]: row["value"] for row in stored}
+    set_anti_spam_config(
+        config.get("security_spam_enabled", "1") == "1",
+        max(3, min(8, int(config.get("security_spam_repeat_limit", "4")))),
+        max(5, min(60, int(config.get("security_spam_window_seconds", "12")))),
+    )
+
     # discord.Client no expone add_listener (ese método pertenece a commands.Bot).
     # Client.event registra callbacks como métodos de evento del cliente.
     for handler in (
@@ -958,3 +984,53 @@ async def register_listeners(bot: discord.Client) -> None:
         loop.start()
         bot._dios_maintenance_started = True
     bot.add_view(ControlPanelView())
+
+
+# DIOS 2.0: nuevos grupos para la guía y el panel interactivo.
+COMMAND_GROUPS.extend([
+    ("🪪 IDENTIDAD Y PARTICIPACIÓN", [
+        ("/identidad", "Ficha ampliada de identidad de un integrante."),
+        ("/vincular_roblox", "Vincula o actualiza tu usuario de Roblox."),
+        ("/mi_estadistica", "Consulta tus estadísticas de actividad y combate."),
+    ]),
+    ("📨 RECLUTAMIENTO AVANZADO", [
+        ("/postulaciones", "Consulta postulaciones por estado."),
+        ("/resolver_postulacion", "Actualiza el proceso de una solicitud."),
+    ]),
+    ("🛡️ SEGURIDAD, EVENTOS Y DATOS", [
+        ("/seguridad_estado", "Revisa intents, permisos y filtros."),
+        ("/configurar_anti_spam", "Ajusta el filtro anti-spam."),
+        ("/historial_combate", "Consulta enfrentamientos individuales."),
+        ("/inscribirse_evento", "Inscríbete en un evento."),
+        ("/salir_evento", "Cancela tu inscripción a un evento."),
+        ("/cancelar_evento", "Cancela un evento (staff)."),
+        ("/base_datos", "Resumen de la base de datos."),
+        ("/exportar_registros", "Exporta un resumen JSON (staff)."),
+        ("/dios_estado", "Estado general de DIOS 2.0."),
+        ("/publicar_actualizacion_dios", "Publica el anuncio de lanzamiento."),
+        ("/ver_inscriptos_evento", "Lista inscriptos en un evento (staff)."),
+    ]),
+])
+
+# DIOS 2.0: ampliar la guía de comandos sin eliminar las páginas anteriores.
+COMMAND_GUIDE_PAGES.extend([
+    ("🜲 DIOS 2.0 — IDENTIDAD Y SEGURIDAD",
+     "**`/identidad`** — Ficha ampliada de identidad, rangos y actividad.\n"
+     "**`/vincular_roblox`** — Vincula o actualiza el usuario de Roblox de tu perfil.\n"
+     "**`/mi_estadistica`** — Consulta tus resultados y participación.\n"
+     "**`/seguridad_estado`** — Revisa estado de permisos, intents y protección.\n"
+     "**`/configurar_anti_spam`** — Ajusta el filtro de mensajes repetidos.\n"
+     "**`/dios_estado`** — Estado general del bot y sincronización."),
+    ("📨 DIOS 2.0 — RECLUTAMIENTO Y COMBATE",
+     "**`/postulaciones`** — Consulta las solicitudes de ingreso.\n"
+     "**`/resolver_postulacion`** — Actualiza el estado de una solicitud.\n"
+     "**`/historial_combate`** — Revisa los últimos enfrentamientos de un integrante.\n"
+     "**`/inscribirse_evento`** — Inscríbete en un evento activo.\n"
+     "**`/salir_evento`** — Retira tu inscripción.\n"
+     "**`/cancelar_evento`** — Cancela un evento (staff)."),
+    ("🗄️ DIOS 2.0 — BASE DE DATOS Y WEB PANEL",
+     "**`/base_datos`** — Resumen de registros y almacenamiento.\n"
+     "**`/exportar_registros`** — Exporta un resumen JSON de los registros (staff).\n"
+     "**`/publicar_actualizacion_dios`** — Publica nuevamente el comunicado de DIOS 2.0.\n\n"
+     "El panel web se activa con OAuth2 de Discord y variables de Railway. Cuando está configurado, permite consultar métricas y administrar anuncios, eventos y postulaciones desde el navegador."),
+])

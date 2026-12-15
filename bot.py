@@ -1,8 +1,10 @@
 import os
+import asyncio
 import discord
 from discord import app_commands
 from storage import init_db
 from dios_features import register_commands, register_listeners
+from dios_v2 import register_v2_commands, publish_release_announcement
 
 # ============================================================
 # THE VBK RENAISSANCE | ULTIMATE PLAYGROUNDS
@@ -667,17 +669,42 @@ class VBKBot(discord.Client):
     async def setup_hook(self):
         await init_db()
         await register_commands(self, STAFF_GUIDE_PAGES)
+        await register_v2_commands(self)
         await register_listeners(self)
         guild = discord.Object(id=GUILD_ID)
         self.tree.copy_global_to(guild=guild)
         synced = await self.tree.sync(guild=guild)
         print(f"Comandos sincronizados en {GUILD_ID}: {len(synced)}")
+        self.web_panel_enabled = False
+        required_web = ("DISCORD_CLIENT_ID", "DISCORD_CLIENT_SECRET", "DISCORD_REDIRECT_URI", "SESSION_SECRET")
+        missing_web = [name for name in required_web if not os.getenv(name)]
+        if not missing_web and os.getenv("WEB_PANEL_ENABLED", "1") == "1":
+            try:
+                import uvicorn
+                from web_panel import create_app
+                config = uvicorn.Config(
+                    create_app(self), host="0.0.0.0", port=int(os.getenv("PORT", "8000")),
+                    log_level="warning", access_log=False,
+                )
+                self.web_server = uvicorn.Server(config)
+                self.web_task = asyncio.create_task(self.web_server.serve())
+                self.web_panel_enabled = True
+                print("DIOS Web Panel: servidor iniciado.")
+            except Exception as exc:
+                print(f"DIOS Web Panel no pudo iniciar: {type(exc).__name__}: {exc}")
+        else:
+            print("DIOS Web Panel: pendiente de configurar OAuth2; el bot de Discord continúa normalmente.")
 
 bot = VBKBot()
 
 @bot.event
 async def on_ready():
     print(f"Conectado como {bot.user} — {CLAN_NAME}")
+    try:
+        ok, message = await publish_release_announcement(bot)
+        print(f"DIOS 2.0 announcement: {message}")
+    except Exception as exc:
+        print(f"No se pudo publicar el comunicado DIOS 2.0: {type(exc).__name__}: {exc}")
 
 @bot.event
 async def on_member_join(member: discord.Member):

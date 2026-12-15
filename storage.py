@@ -121,7 +121,33 @@ async def init_db() -> None:
             guild_id INTEGER NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
             PRIMARY KEY(guild_id, key)
         );
+        CREATE TABLE IF NOT EXISTS event_signups (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_id INTEGER NOT NULL,
+            guild_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE(event_id, user_id),
+            FOREIGN KEY(event_id) REFERENCES events(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS web_action_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            guild_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            action TEXT NOT NULL,
+            details TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_applications_status ON applications(guild_id, status, id);
+        CREATE INDEX IF NOT EXISTS idx_matches_guild_status ON matches(guild_id, status, winner_id);
+        CREATE INDEX IF NOT EXISTS idx_events_guild_date ON events(guild_id, event_at);
+        CREATE INDEX IF NOT EXISTS idx_event_signups_event ON event_signups(guild_id, event_id);
+        CREATE INDEX IF NOT EXISTS idx_audit_guild_created ON audit_records(guild_id, created_at);
         """)
+        # Migración no destructiva: las bases de datos anteriores no tenían estado de evento.
+        event_columns = {row[1] for row in await (await db.execute("PRAGMA table_info(events)")).fetchall()}
+        if "status" not in event_columns:
+            await db.execute("ALTER TABLE events ADD COLUMN status TEXT NOT NULL DEFAULT 'abierto'")
         await db.commit()
 
 

@@ -1,85 +1,72 @@
-# DIOS — THE VBK RENAISSANCE
+# DIOS 2.0 — THE VBK RENAISSANCE
 
-Bot de Discord para **THE VBK RENAISSANCE / ULTIMATE PLAYGROUNDS**, construido sobre el `bot.py` anterior. Conserva el creador del servidor, la actualización de embeds, la bienvenida/despedida y el manual privado del staff, e incorpora módulos de moderación, clan, reclutamiento, competencias, comunidad, automatizaciones, guías y panel de control.
+Actualización de la aplicación existente, conservando los comandos anteriores y la base SQLite. El bot de Discord y el panel web opcional se ejecutan desde el mismo servicio Railway.
 
 ## Archivos
 
-- `bot.py`: cliente Discord, estructura original del servidor y comandos base.
-- `dios_features.py`: comandos nuevos, panel interactivo y automatizaciones.
-- `storage.py`: tablas y funciones de almacenamiento persistente.
-- `requirements.txt`: dependencias de Python.
-- `railpack.json`: comando de inicio de Railway.
-- `.env.example`: nombres de variables; no contiene el token real.
+- `bot.py`: cliente Discord, sincronización de comandos, listeners y arranque del panel opcional.
+- `dios_features.py`: comandos y funciones originales de DIOS, guías y automatizaciones.
+- `dios_v2.py`: comandos nuevos de identidad, seguridad, reclutamiento, combate, eventos y base de datos; comunicado de lanzamiento.
+- `storage.py`: SQLite y migraciones no destructivas.
+- `web_panel.py`: panel web opcional con OAuth2 de Discord y acceso limitado al staff.
+- `requirements.txt`, `railpack.json`, `.python-version`: dependencias y despliegue.
 
-## Configuración de Discord
+## Instalar en GitHub / Railway
 
-1. En Discord Developer Portal, abrí la aplicación de DIOS y activá los intents privilegiados **Server Members Intent**, **Message Content Intent** y **Presence Intent**.
-2. Invitá el bot al servidor con los scopes `bot` y `applications.commands`.
-3. Dale los permisos que vaya a usar: Administrar roles, Administrar canales, Administrar servidor, Ver registro de auditoría, Enviar mensajes, Insertar enlaces, Leer historial, Gestionar mensajes, Moderar miembros, Expulsar miembros, Banear miembros y Gestionar eventos. Si preferís una configuración simple, Administrador permite el funcionamiento completo, pero concede acceso muy amplio.
-4. En la jerarquía de roles, colocá el rol de DIOS por encima de los roles VBK que deba gestionar. Discord no permite que un bot administre roles que estén por encima de su rol más alto.
-5. Revisá `GUILD_ID` al principio de `bot.py` y `dios_features.py`. Ya está configurado con el servidor usado por este proyecto: `1581203480410849302`.
+1. Reemplazá los archivos anteriores por los de esta carpeta en la raíz del repositorio.
+2. Confirmá que Railway despliegue el repositorio correcto y ejecutá `Commit changes` en GitHub.
+3. En Railway, mantené `DISCORD_TOKEN` y `DIOS_DB_PATH=/app/data/dios.sqlite3`.
+4. El volumen persistente debe estar montado en `/app/data`. No borres el volumen: contiene los registros actuales de DIOS.
+5. En Discord Developer Portal → Bot, mantené activados Server Members Intent, Presence Intent y Message Content Intent.
 
-Los tres intents son necesarios para las funciones de miembros, lectura de texto para el filtro de spam y estados de presencia de `/staff_online`. Si un intent queda desactivado en el portal, la parte relacionada no funcionará correctamente.
+## Anuncio DIOS 2.0
 
-## Configuración de Railway + GitHub
+Al iniciar y conectar, DIOS publica una sola vez el comunicado de versión en el canal existente cuyo topic contiene `vbk_key=announcements` (o cuyo nombre incluye `announcements`). No crea un canal nuevo. El identificador del mensaje queda guardado en `settings`, así que los reinicios/redeploys no duplican el anuncio. El staff también dispone de `/publicar_actualizacion_dios`; el parámetro `forzar` permite volver a publicarlo si hace falta.
 
-1. Subí todos los archivos del proyecto a la raíz del repositorio GitHub conectado a Railway. No pongas el contenido dentro de otra carpeta.
-2. En Railway, abrí el servicio del bot y agregá la variable `DISCORD_TOKEN` con el token privado de la aplicación. **Nunca escribas el token en `bot.py`, README, GitHub o capturas públicas.**
-3. En Railway, agregá un **Volume** conectado al servicio del bot con punto de montaje exacto: `/app/data`.
-4. Agregá la variable `DIOS_DB_PATH` con valor `/app/data/dios.sqlite3`.
-5. Hacé commit de los archivos en GitHub. Railway debería desplegar la nueva versión desde el repositorio conectado.
+## Comandos nuevos
 
-La base de datos se crea automáticamente en el primer inicio. El volumen es lo que hace que sanciones, postulaciones, torneos, equipos, resultados, perfiles, cumpleaños, sugerencias, actividad y registros sobrevivan a los redeploys. Sin volumen, el disco del contenedor es temporal. GitHub guarda el código; no debe usarse para subir la base activa ni el token.
+- `/identidad [miembro]`
+- `/vincular_roblox usuario`
+- `/mi_estadistica`
+- `/seguridad_estado`
+- `/configurar_anti_spam activo repeticiones ventana_segundos`
+- `/postulaciones [estado]`
+- `/resolver_postulacion postulacion_id estado comentario`
+- `/historial_combate [miembro]`
+- `/inscribirse_evento evento_id`
+- `/salir_evento evento_id`
+- `/cancelar_evento evento_id motivo`
+- `/ver_inscriptos_evento evento_id`
+- `/base_datos`
+- `/exportar_registros`
+- `/dios_estado`
+- `/publicar_actualizacion_dios [forzar]`
 
-## Comandos base que se conservan
+Los comandos anteriores siguen registrados, incluyendo `/armar_server`, `/actualizar_embeds`, `/crear_guia_staff`, `/crear_guia_roles`, `/crear_guia_comandos` y `/panel_dios`.
 
-| Comando | Función |
-|---|---|
-| `/armar_server` | Muestra una confirmación y crea/actualiza la estructura original del servidor, roles, canales y embeds. |
-| `/actualizar_embeds` | Actualiza únicamente los embeds informativos de los canales existentes. |
-| `/crear_guia_staff` | Crea/actualiza el canal privado del manual del staff. |
+## Activar el panel web (opcional)
 
-## Nuevos comandos
+El bot funciona en Discord aunque el panel web no esté configurado. Para activar el panel:
 
-| Área | Comandos |
-|---|---|
-| Administración | `/anunciar`, `/encuesta`, `/sancionar`, `/historial`, `/reportar`, `/ticket`, `/cerrar_ticket`, `/auditoria`, `/staff_online`, `/bloquear_usuario` |
-| Clan y reclutamiento | `/postularse`, `/evaluar`, `/resultado_prueba`, `/ficha`, `/ascender`, `/descender`, `/mi_rango`, `/miembros`, `/actividad_clan`, `/reclutamiento` |
-| Competencias | `/crear_torneo`, `/inscribirse`, `/crear_equipo`, `/asignar_enfrentamiento`, `/registrar_victoria`, `/ranking`, `/estadisticas`, `/evento_pvp`, `/calendario` |
-| Comunidad | `/perfil`, `/reputacion`, `/felicitar`, `/cumpleaños`, `/sugerencia`, `/votar_sugerencia`, `/actividad`, `/presentacion` |
-| DIOS | `/crear_guia_roles`, `/crear_guia_comandos`, `/panel_dios` |
+1. En Railway, habilitá Public Networking / dominio HTTPS para el mismo servicio donde corre DIOS.
+2. En Discord Developer Portal → OAuth2, agregá como Redirect URI exactamente `https://TU-DOMINIO-RAILWAY/auth/callback`.
+3. Copiá Application ID y Client Secret desde el portal.
+4. Agregá estas variables en Railway (nunca en GitHub):
+   - `WEB_PANEL_ENABLED=1`
+   - `DISCORD_CLIENT_ID`
+   - `DISCORD_CLIENT_SECRET`
+   - `DISCORD_REDIRECT_URI=https://TU-DOMINIO-RAILWAY/auth/callback`
+   - `SESSION_SECRET` (cadena aleatoria larga y privada)
+   - `WEB_COOKIE_SECURE=1`
+5. Railway asigna `PORT` automáticamente. El panel escucha en `0.0.0.0:$PORT`.
+6. Entrá al dominio público de Railway. Iniciá sesión con Discord. Solo se permite el acceso a miembros que tengan alguno de los roles reconocidos como staff por DIOS.
+7. Tras el primer despliegue de DIOS 2.0, ejecutá `/panel_dios` para actualizar el mensaje persistente con los botones de los nuevos módulos y `/crear_guia_comandos` para regenerar la guía completa.
 
-### Guías y panel
+El panel permite ver métricas y postulaciones, publicar en el canal `announcements` existente y crear eventos. Las acciones administrativas se registran en la auditoría de DIOS.
 
-- `/crear_guia_staff`: mantiene el manual privado que ya existía.
-- `/crear_guia_roles`: crea solamente `「⚖️」role-limits` dentro de `╭・✦ START HERE` y explica los 11 roles definidos por el bot y sus límites configurados.
-- `/crear_guia_comandos`: crea solamente `「📘」dios-commands` y publica páginas con los comandos y sus funciones.
-- `/panel_dios`: crea/actualiza `「🏛️」dios-control-panel` dentro de `├・✦ STAFF HQ`. Sus botones abren menús privados de comandos por área; las acciones se ejecutan con los comandos slash correspondientes.
+## Importante
 
-Los tres comandos de creación de guías/panel son independientes: no ejecutan `/armar_server` ni reconstruyen el resto de canales.
-
-## Notas funcionales
-
-- `/sancionar` registra advertencias, y aplica timeout, expulsión o baneo cuando el usuario ejecutor tiene el permiso de Discord correspondiente.
-- `/bloquear_usuario` aplica un timeout temporal de 1 a 672 horas (28 días); no es un baneo permanente.
-- `/postularse` y `/resultado_prueba` guardan el proceso de reclutamiento. Si el aspirante aprueba, DIOS intenta asignar `🌑┃Trial Member` si la jerarquía lo permite.
-- `/evaluar` guarda una puntuación de 0 a 10 y observaciones.
-- Torneos, equipos, enfrentamientos y eventos se registran en la base. `/ranking` se calcula a partir de las victorias cargadas mediante `/registrar_victoria`.
-- `/cumpleaños` guarda únicamente día y mes, sin año.
-- La actividad cuenta mensajes recibidos por DIOS desde el despliegue. `/actividad_clan` resume los últimos siete días; los datos anteriores al despliegue no se reconstruyen.
-
-## Límites reales de las automatizaciones
-
-- El bot registra modificaciones de roles y cambios de nombre/permisos de canales que Discord le notifica.
-- Discord no entrega a un bot un evento fiable de cada intento de una persona de abrir un canal que no puede ver. Por eso DIOS registra cambios de permisos y configuraciones de privacidad, pero no puede detectar cada intento de acceso denegado.
-- El filtro de enlaces identifica algunos patrones típicos de engaño y spam repetido; no es un antivirus ni garantiza detectar todos los enlaces maliciosos. Revisá reportes y permisos.
-- La tarea de inactividad informa al staff sobre miembros con actividad registrada que llevan 30 días sin mensajes. No envía mensajes privados automáticos a los miembros.
-- Los recordatorios se generan para los eventos creados por `/evento_pvp` cuando DIOS está conectado.
-
-## Formato de fechas
-
-Los comandos de fechas usan ISO 8601. Para Argentina, agregá `-03:00`, por ejemplo: `2027-01-20T20:00:00-03:00`. También acepta `2027-01-20 20:00`, que se interpreta como UTC.
-
-## Validación realizada
-
-Los tres archivos Python se comprobaron con `python -m py_compile`. Esto valida la sintaxis, pero no reemplaza una prueba real conectada a Discord. En este entorno no fue posible instalar las dependencias por falta de conexión al índice de paquetes; el despliegue de Railway instalará las dependencias desde `requirements.txt`.
+- No subas `.env`, tokens, OAuth client secrets ni `SESSION_SECRET` a GitHub.
+- La actualización agrega tablas e índices y una columna de estado a `events` si todavía no existe. No elimina tablas ni filas anteriores.
+- La exportación `/exportar_registros` incluye hasta 500 registros recientes por sección. Es una herramienta privada para el staff.
+- Validación técnica realizada: compilación de sintaxis Python y comprobación de estructura. Antes de usar el panel web, configurá OAuth2 y probá el login en el dominio de Railway.
