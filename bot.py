@@ -5,6 +5,7 @@ from discord import app_commands
 from storage import init_db
 from dios_features import register_commands, register_listeners
 from dios_v2 import register_v2_commands, publish_release_announcement
+from ai_core import register_ai_commands
 
 # ============================================================
 # THE VBK RENAISSANCE | ULTIMATE PLAYGROUNDS
@@ -670,6 +671,11 @@ class VBKBot(discord.Client):
         await init_db()
         await register_commands(self, STAFF_GUIDE_PAGES)
         await register_v2_commands(self)
+        await register_ai_commands(self)
+        if not os.getenv("OPENAI_API_KEY"):
+            print("DIOS 3.0: falta OPENAI_API_KEY; los comandos de IA no estarán activos hasta configurarla.")
+        if not os.getenv("TAVILY_API_KEY"):
+            print("DIOS 3.0: falta TAVILY_API_KEY; la búsqueda web no estará disponible hasta configurarla.")
         await register_listeners(self)
         guild = discord.Object(id=GUILD_ID)
         self.tree.copy_global_to(guild=guild)

@@ -70,3 +70,62 @@ El panel permite ver métricas y postulaciones, publicar en el canal `announceme
 - La actualización agrega tablas e índices y una columna de estado a `events` si todavía no existe. No elimina tablas ni filas anteriores.
 - La exportación `/exportar_registros` incluye hasta 500 registros recientes por sección. Es una herramienta privada para el staff.
 - Validación técnica realizada: compilación de sintaxis Python y comprobación de estructura. Antes de usar el panel web, configurá OAuth2 y probá el login en el dominio de Railway.
+
+
+## DIOS 3.0 — Asistente conversacional en un único canal
+
+DIOS 3.0 amplía DIOS 2.0 y conserva los comandos, panel web, módulos, base de datos, guías y automatizaciones existentes.
+
+### Canal exclusivo
+- Ejecutá `/activar_dios` en el servidor. El comando crea o configura `「🧠」dios`.
+- También podés pasarle un canal de texto existente: `/activar_dios canal:#nombre`.
+- DIOS responde a cada mensaje normal publicado dentro de ese canal. No hace falta mencionarlo.
+- En cualquier otro canal, DIOS no responde con IA. Los comandos `/preguntar`, `/buscar`, `/dios_memoria` y `/dios_staff` también se limitan al canal configurado.
+- El canal se guarda en SQLite y sobrevive a los reinicios de Railway.
+
+### Detección de rangos y permisos
+- **Miembro:** conversación friendly, consultas y búsqueda web. Sin herramientas de administración.
+- **Staff:** herramientas de organización si su cuenta tiene el permiso correspondiente en Discord.
+- **Owner:** trato respetuoso y acceso a las herramientas disponibles. El dueño real se identifica por el ID de propietario del servidor; también se reconoce el rol `👑┃Owner` para el estilo y la jerarquía interna. Las operaciones siguen requiriendo permisos efectivos de Discord.
+- La categoría de acceso se calcula a partir del miembro y sus roles reales, no de lo que alguien afirme en un mensaje.
+- Los límites de seguridad, privacidad y contenido se mantienen iguales para todos los rangos.
+
+### Acciones administrativas por chat
+El staff autorizado puede pedir en lenguaje natural que DIOS:
+- Cree categorías.
+- Cree canales de texto o voz dentro de categorías existentes.
+- Cree roles nuevos sin permisos administrativos.
+- Publique embeds en canales existentes.
+- Cambie el nombre de canales/categorías.
+- Actualice el tema/descripción de canales de texto.
+- Consulte la estructura visible del servidor.
+
+Cada acción vuelve a validar los permisos del usuario y del bot. DIOS registra las operaciones de IA en `web_action_logs`. Las acciones destructivas (como eliminar canales/roles o cambiar permisos críticos) no se exponen como herramientas de chat.
+
+### Conversación, memoria y búsqueda
+- Conversación natural en el canal exclusivo; no requiere menciones.
+- `/preguntar`: consulta directa desde el canal de DIOS.
+- `/buscar`: búsqueda web manual y resumen con enlaces.
+- Búsqueda automática ante consultas de actualidad, noticias, precios o fuentes; el modelo también puede solicitar una búsqueda cuando la necesite.
+- `/dios_memoria`: consulta cuántas intervenciones conserva DIOS o borra tu memoria.
+- `/dios_staff`: consulta con contexto numérico interno del servidor; solo staff autorizado.
+- Memoria persistente SQLite, individual por usuario y servidor, limitada a las 24 intervenciones recientes.
+
+### Variables nuevas de Railway
+- `OPENAI_API_KEY`: clave de API de OpenAI. La suscripción de ChatGPT no incluye automáticamente crédito de API.
+- `DIOS_AI_MODEL`: modelo de API, por defecto `gpt-5.6-terra`.
+- `TAVILY_API_KEY`: clave de búsqueda web Tavily.
+- `DIOS_SEARCH_MODE=both`: búsqueda automática y comando manual.
+- `DIOS_AI_CHANNEL_NAME=「🧠」dios`: nombre del canal que crea `/activar_dios` si todavía no existe.
+
+Conservá `DISCORD_TOKEN` y `DIOS_DB_PATH=/app/data/dios.sqlite3`. El volumen de Railway debe seguir montado en `/app/data` para que la memoria y el canal activo sobrevivan a los reinicios.
+
+### Instalación
+1. Reemplazá los archivos del repositorio por los de esta versión y hacé Commit.
+2. En Railway agregá `OPENAI_API_KEY` y `TAVILY_API_KEY` en Variables. Si quedó configurado el valor anterior `DIOS_AI_MODEL=gpt-4o-mini`, cambialo a `gpt-5.6-terra`.
+3. Confirmá que el volumen esté montado en `/app/data` y que el bot tenga permisos para ver/enviar mensajes. Para crear el canal, también necesita **Administrar canales**.
+4. Confirmá que Message Content Intent siga habilitado en Discord Developer Portal.
+5. Desplegá la versión y ejecutá `/activar_dios` una sola vez.
+6. Probá escribiendo `Hola DIOS` directamente en `「🧠」dios`; luego probá una solicitud administrativa desde una cuenta staff con permisos reales.
+
+**Nota:** DIOS puede mantener conversaciones y contexto, pero sigue siendo un asistente de IA, no una conciencia real. No puede operar fuera de las capacidades y permisos que Discord y sus servicios de API le conceden.

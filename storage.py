@@ -138,6 +138,15 @@ async def init_db() -> None:
             details TEXT NOT NULL,
             created_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS ai_memory (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            guild_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            role TEXT NOT NULL CHECK(role IN ('user','assistant')),
+            content TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_ai_memory_owner ON ai_memory(guild_id,user_id,id);
         CREATE INDEX IF NOT EXISTS idx_applications_status ON applications(guild_id, status, id);
         CREATE INDEX IF NOT EXISTS idx_matches_guild_status ON matches(guild_id, status, winner_id);
         CREATE INDEX IF NOT EXISTS idx_events_guild_date ON events(guild_id, event_at);

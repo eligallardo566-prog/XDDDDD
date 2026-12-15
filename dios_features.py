@@ -895,6 +895,12 @@ async def register_listeners(bot: discord.Client) -> None:
                 try: await message.delete()
                 except discord.HTTPException: pass
             await send_staff_log(message.guild, "🔗 Enlace potencialmente engañoso", f"Se detectó un enlace con patrón sospechoso de {message.author.mention} en {message.channel.mention}. Revisá el caso.")
+        # DIOS 3.0 escucha únicamente el canal configurado por /activar_dios.
+        # En el resto del servidor conserva las funciones normales de actividad y moderación,
+        # pero la IA no responde ni procesa conversaciones.
+        if bot.user is not None:
+            from ai_core import handle_channel_message
+            await handle_channel_message(message)
 
     async def on_member_update(before: discord.Member, after: discord.Member):
         before_ids = {r.id for r in before.roles}; after_ids = {r.id for r in after.roles}
@@ -1034,3 +1040,23 @@ COMMAND_GUIDE_PAGES.extend([
      "**`/publicar_actualizacion_dios`** — Publica nuevamente el comunicado de DIOS 2.0.\n\n"
      "El panel web se activa con OAuth2 de Discord y variables de Railway. Cuando está configurado, permite consultar métricas y administrar anuncios, eventos y postulaciones desde el navegador."),
 ])
+
+# DIOS 3.0: comandos de inteligencia artificial, búsqueda y memoria.
+COMMAND_GROUPS.append(("🧠 DIOS 3.0 — INTELIGENCIA ARTIFICIAL", [
+    ("/activar_dios", "Crea o configura el único canal público donde responde DIOS."),
+    ("/preguntar", "Hacé una consulta directa dentro del canal exclusivo de DIOS."),
+    ("/buscar", "Busca información actual en internet y resume las fuentes."),
+    ("/dios_memoria", "Consulta o borra tu memoria conversacional persistente."),
+    ("/dios_staff", "Consulta datos internos resumidos del servidor (solo staff)."),
+    ("「🧠」dios", "Escribí normalmente en este canal; no hace falta mencionar al bot."),
+]))
+COMMAND_GUIDE_PAGES.append((
+    "🧠 DIOS 3.0 — INTELIGENCIA ARTIFICIAL",
+    "**`/activar_dios`** — Crea `「🧠」dios` o configura un canal de texto existente. Solo dueño o usuario con Administrar canales.\n"
+    "**`「🧠」dios`** — Escribí normalmente; DIOS responde a los mensajes de este canal y solo de este canal.\n"
+    "**`/preguntar`** — Hacé una consulta directa a DIOS desde su canal.\n"
+    "**`/buscar`** — Busca en internet y devuelve un resumen con enlaces a las fuentes.\n"
+    "**`/dios_memoria`** — Consultá cuántas intervenciones conserva o borrá tu memoria.\n"
+    "**`/dios_staff`** — Consulta con contexto numérico interno, disponible solo para el staff autorizado.\n\n"
+    "Los miembros pueden conversar y buscar información. Las herramientas de creación y edición de canales, categorías, roles y embeds requieren staff y permisos reales de Discord."
+))
