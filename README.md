@@ -1,137 +1,96 @@
-# DIOS 3.1 — THE VBK RENAISSANCE
+# VBK DIVINE SYSTEM 4.0 FOUNDATION
 
-Actualización de la aplicación existente, conservando los comandos anteriores y la base SQLite. El bot de Discord y el panel web opcional se ejecutan desde el mismo servicio Railway.
+**THE VBK RENAISSANCE · Fuerza · Lealtad · Victoria**
 
-## Archivos
+VBK DIVINE SYSTEM es la capa de ecosistema que amplía DIOS 3.1 GROQ sin reemplazar sus módulos, comandos ni la base SQLite existente. DIOS sigue siendo el asistente central; `divine_system.py` agrega perfiles de progreso, XP, niveles, insignias, misiones y reclutamiento voluntario.
 
-- `bot.py`: cliente Discord, sincronización de comandos, listeners y arranque del panel opcional.
-- `dios_features.py`: comandos y funciones originales de DIOS, guías y automatizaciones.
-- `dios_v2.py`: comandos nuevos de identidad, seguridad, reclutamiento, combate, eventos y base de datos; comunicado de lanzamiento.
-- `storage.py`: SQLite y migraciones no destructivas.
-- `web_panel.py`: panel web opcional con OAuth2 de Discord y acceso limitado al staff.
-- `requirements.txt`, `railpack.json`, `.python-version`: dependencias y despliegue.
+## Contenido
 
-## Instalar en GitHub / Railway
+- `bot.py`: inicio de Discord, sincronización y registro de módulos.
+- `ai_core.py`, `ai_memory.py`, `ai_search.py`, `ai_actions.py`, `ai_prompts.py`: IA Groq, memoria individual, búsqueda y herramientas.
+- `dios_features.py`: comandos y automatizaciones originales de DIOS.
+- `dios_v2.py`: identidad, seguridad, postulaciones, eventos y registros.
+- `divine_system.py`: progresión, misiones, insignias, panel personal y reclutamiento opt-in.
+- `storage.py`: SQLite persistente y tablas originales.
+- `web_panel.py`: panel web opcional para el staff, ampliado con métricas DIVINE.
+- `assets/`: identidad visual generada para VBK DIVINE SYSTEM.
+- `docs/`: arquitectura, comandos, permisos e instalación.
 
-1. Reemplazá los archivos anteriores por los de esta carpeta en la raíz del repositorio.
-2. Confirmá que Railway despliegue el repositorio correcto y ejecutá `Commit changes` en GitHub.
-3. En Railway, mantené `DISCORD_TOKEN` y `DIOS_DB_PATH=/app/data/dios.sqlite3`.
-4. El volumen persistente debe estar montado en `/app/data`. No borres el volumen: contiene los registros actuales de DIOS.
-5. En Discord Developer Portal → Bot, mantené activados Server Members Intent, Presence Intent y Message Content Intent.
+## Actualización sin perder datos
 
-## Anuncio DIOS 2.0
+1. Descargá y extraé el ZIP.
+2. Reemplazá los archivos del repositorio GitHub con **todo el contenido** de esta carpeta, respetando las subcarpetas. No subas la carpeta contenedora como una carpeta adicional.
+3. Conservá el volumen de Railway ya conectado en `/app/data`.
+4. Conservá `DIOS_DB_PATH=/app/data/dios.sqlite3`. **No borres el volumen ni el archivo SQLite.**
+5. Conservá las variables actuales de Railway y el valor real de `GROQ_API_KEY` y `TAVILY_API_KEY`. No pegues claves en GitHub.
+6. Hacé `Commit changes` en GitHub y comprobá el despliegue de Railway.
+7. Al iniciar, el módulo crea sus tablas con `CREATE TABLE IF NOT EXISTS`; no elimina ni reconstruye tablas anteriores.
+8. Si existe el canal `announcements` y DIOS tiene permisos para publicar, el bot anuncia VBK DIVINE SYSTEM 4.0 una sola vez. El comando `/publicar_actualizacion_dios` permite republicarlo con `forzar=true`.
 
-Al iniciar y conectar, DIOS publica una sola vez el comunicado de versión en el canal existente cuyo topic contiene `vbk_key=announcements` (o cuyo nombre incluye `announcements`). No crea un canal nuevo. El identificador del mensaje queda guardado en `settings`, así que los reinicios/redeploys no duplican el anuncio. El staff también dispone de `/publicar_actualizacion_dios`; el parámetro `forzar` permite volver a publicarlo si hace falta.
+GitHub guarda el código. El volumen de Railway guarda los datos de ejecución. Son cosas distintas.
 
-## Comandos nuevos
+## Variables de Railway
 
-- `/identidad [miembro]`
-- `/vincular_roblox usuario`
-- `/mi_estadistica`
-- `/seguridad_estado`
-- `/configurar_anti_spam activo repeticiones ventana_segundos`
-- `/postulaciones [estado]`
-- `/resolver_postulacion postulacion_id estado comentario`
-- `/historial_combate [miembro]`
-- `/inscribirse_evento evento_id`
-- `/salir_evento evento_id`
-- `/cancelar_evento evento_id motivo`
-- `/ver_inscriptos_evento evento_id`
-- `/base_datos`
-- `/exportar_registros`
-- `/dios_estado`
-- `/publicar_actualizacion_dios [forzar]`
+Requeridas para el bot y la IA:
 
-Los comandos anteriores siguen registrados, incluyendo `/armar_server`, `/actualizar_embeds`, `/crear_guia_staff`, `/crear_guia_roles`, `/crear_guia_comandos` y `/panel_dios`.
+- `DISCORD_TOKEN`: token del bot.
+- `DIOS_DB_PATH=/app/data/dios.sqlite3`: ruta de la base persistente.
+- `GROQ_API_KEY`: clave de Groq.
+- `DIOS_AI_MODEL=openai/gpt-oss-120b`: modelo por defecto.
+- `TAVILY_API_KEY`: clave de búsqueda web.
+- `DIOS_SEARCH_MODE=both`.
+- `DIOS_AI_CHANNEL_NAME=「🧠」dios`.
+- `DIOS_AI_MAX_CONCURRENT=3`: entre 1 y 8 solicitudes de IA simultáneas.
 
-## Activar el panel web (opcional)
+Panel web opcional (mantené las variables si ya lo configuraste): `WEB_PANEL_ENABLED`, `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_REDIRECT_URI`, `SESSION_SECRET` y `WEB_COOKIE_SECURE`.
 
-El bot funciona en Discord aunque el panel web no esté configurado. Para activar el panel:
+## Permisos e intents
 
-1. En Railway, habilitá Public Networking / dominio HTTPS para el mismo servicio donde corre DIOS.
-2. En Discord Developer Portal → OAuth2, agregá como Redirect URI exactamente `https://TU-DOMINIO-RAILWAY/auth/callback`.
-3. Copiá Application ID y Client Secret desde el portal.
-4. Agregá estas variables en Railway (nunca en GitHub):
-   - `WEB_PANEL_ENABLED=1`
-   - `DISCORD_CLIENT_ID`
-   - `DISCORD_CLIENT_SECRET`
-   - `DISCORD_REDIRECT_URI=https://TU-DOMINIO-RAILWAY/auth/callback`
-   - `SESSION_SECRET` (cadena aleatoria larga y privada)
-   - `WEB_COOKIE_SECURE=1`
-5. Railway asigna `PORT` automáticamente. El panel escucha en `0.0.0.0:$PORT`.
-6. Entrá al dominio público de Railway. Iniciá sesión con Discord. Solo se permite el acceso a miembros que tengan alguno de los roles reconocidos como staff por DIOS.
-7. Tras el primer despliegue de DIOS 2.0, ejecutá `/panel_dios` para actualizar el mensaje persistente con los botones de los nuevos módulos y `/crear_guia_comandos` para regenerar la guía completa.
+En Discord Developer Portal mantené activados **Server Members Intent**, **Message Content Intent** y **Presence Intent**. El bot necesita los permisos de sus funciones actuales; para el canal privado de DIOS necesita Crear hilos privados, Administrar hilos, Enviar mensajes en hilos y Administrar mensajes. Para configurar estructura/canales también necesita los permisos administrativos correspondientes.
 
-El panel permite ver métricas y postulaciones, publicar en el canal `announcements` existente y crear eventos. Las acciones administrativas se registran en la auditoría de DIOS.
+No es obligatorio asignarle Administrador si configurás los permisos concretos y la jerarquía de roles correctamente.
 
-## Importante
+## Comandos nuevos de DIVINE
 
-- No subas `.env`, tokens, OAuth client secrets ni `SESSION_SECRET` a GitHub.
-- La actualización agrega tablas e índices y una columna de estado a `events` si todavía no existe. No elimina tablas ni filas anteriores.
-- La exportación `/exportar_registros` incluye hasta 500 registros recientes por sección. Es una herramienta privada para el staff.
-- Validación técnica realizada: compilación de sintaxis Python y comprobación de estructura. Antes de usar el panel web, configurá OAuth2 y probá el login en el dominio de Railway.
+- `/panel_divino`: panel personal con botones.
+- `/perfil_divino [miembro]`: perfil, nivel, XP, estadísticas e insignias.
+- `/misiones_divinas`: progreso de misiones del día.
+- `/ranking_divino`: clasificación por XP.
+- `/recompensar_vbk miembro cantidad motivo`: recompensa manual de 1 a 250 XP para staff con Administrar servidor.
+- `/publicar_reclutamiento_vbk enlace`: publica un panel y configura el enlace oficial.
+- `/divine_estado`: métricas del módulo para el staff administrativo.
 
+Los comandos anteriores de DIOS 3.1 siguen presentes. La lista ampliada está en `docs/COMMANDS.md`.
 
-## DIOS 3.0 — Canal de entrada y conversaciones privadas
+## Cómo funciona la progresión
 
-DIOS 3.0 amplía DIOS 2.0 y conserva los comandos, panel web, módulos, base de datos, guías y automatizaciones existentes.
+- Una sesión de actividad válida en un canal normal puede sumar 5 XP, con un enfriamiento de 60 segundos por integrante.
+- Los hilos privados de DIOS quedan excluidos de los puntos de actividad pública.
+- Un enfrentamiento programado y finalizado con `/registrar_victoria` entrega +35 XP al ganador y +15 XP al otro participante. El mismo ID de enfrentamiento solo puede recompensarse una vez.
+- La inscripción efectiva a un evento suma progreso a una misión diaria.
+- Las misiones se reinician por día UTC y sus bonificaciones se reclaman una sola vez.
+- Las insignias se otorgan automáticamente al alcanzar hitos.
 
-### Entrada y conversaciones privadas
-- Ejecutá `/activar_dios` en el servidor. El comando crea o configura `「🧠」dios` como canal de entrada de solo lectura.
-- También podés pasarle un canal de texto existente: `/activar_dios canal:#nombre`.
-- En el canal se publica un panel con el botón **Abrir mi conversación privada**. Cada miembro obtiene un único hilo privado, separado de los demás. También puede usar `/conversar` para abrir o recuperar su hilo.
-- Discord no informa al bot cuando una persona simplemente abre un canal, así que la entrada se inicia al pulsar el botón o ejecutar `/conversar`, no al mirar el canal. La respuesta efímera entrega el acceso directo al hilo personal.
-- Esta actualización no borra ni vuelve privados los mensajes antiguos que ya estaban publicados en el canal antes del cambio. Si allí había conversaciones públicas anteriores, eliminá esos mensajes manualmente o configurá un canal nuevo y vacío como entrada.
-- DIOS solo procesa mensajes dentro del hilo privado que SQLite tiene asignado al autor. Los mensajes de esos hilos no se copian al registro de anti-spam del staff.
-- Los hilos privados solo son visibles para sus miembros y para quienes tengan **Administrar hilos** (incluidos administradores con permisos equivalentes). Ese acceso privilegiado es una regla de Discord y no puede ocultarse desde el bot.
-- Los comandos `/preguntar` y `/buscar` responden dentro del hilo personal. `/dios_memoria` y `/dios_staff` pueden consultarse desde el canal de entrada o desde el hilo privado.
-- El identificador del hilo de cada miembro se guarda en SQLite y sobrevive a reinicios de Railway. Discord puede archivar hilos inactivos; al pulsar el botón de nuevo, DIOS intenta reabrir el hilo guardado.
+Los puntos competitivos dependen de resultados registrados por el staff; DIOS no puede verificar automáticamente lo que ocurrió dentro de Roblox.
 
-### Detección de rangos y permisos
-- **Miembro:** conversación friendly, consultas y búsqueda web. Sin herramientas de administración.
-- **Staff:** herramientas de organización si su cuenta tiene el permiso correspondiente en Discord.
-- **Owner:** trato respetuoso y acceso a las herramientas disponibles. El dueño real se identifica por el ID de propietario del servidor; también se reconoce el rol `👑┃Owner` para el estilo y la jerarquía interna. Las operaciones siguen requiriendo permisos efectivos de Discord.
-- La categoría de acceso se calcula a partir del miembro y sus roles reales, no de lo que alguien afirme en un mensaje.
-- Los límites de seguridad, privacidad y contenido se mantienen iguales para todos los rangos.
+## Reclutamiento con consentimiento
 
-### Acciones administrativas por chat
-El staff autorizado puede pedir en lenguaje natural que DIOS:
-- Cree categorías.
-- Cree canales de texto o voz dentro de categorías existentes.
-- Cree roles nuevos sin permisos administrativos.
-- Publique embeds en canales existentes.
-- Cambie el nombre de canales/categorías.
-- Actualice el tema/descripción de canales de texto.
-- Consulte la estructura visible del servidor.
+`/publicar_reclutamiento_vbk enlace` publica un panel visual. La persona puede pulsar **Ver presentación e invitación** para recibir una respuesta privada dentro de Discord. La página pública `/recruitment` muestra la presentación y el enlace oficial. El sistema registra las consultas voluntarias; no rastrea jugadores de Roblox ni envía publicidad por MD.
 
-Cada acción vuelve a validar los permisos del usuario y del bot. DIOS registra las operaciones de IA en `web_action_logs`. Las acciones destructivas (como eliminar canales/roles o cambiar permisos críticos) no se exponen como herramientas de chat.
+## Reclutamiento web externo y panel web
 
-### Conversación, memoria y búsqueda
-- Conversación natural dentro del hilo privado individual; no requiere mencionar al bot.
-- `/conversar`: abre o recupera el hilo privado personal.
-- `/preguntar`: consulta directa desde el hilo privado.
-- `/buscar`: búsqueda web manual y resumen con enlaces desde el hilo privado.
-- Búsqueda automática ante consultas de actualidad, noticias, precios o fuentes; el modelo también puede solicitar una búsqueda cuando la necesite.
-- `/dios_memoria`: consulta cuántas intervenciones conserva DIOS o borra tu memoria.
-- `/dios_staff`: consulta con contexto numérico interno del servidor; solo staff autorizado.
-- Memoria persistente SQLite, individual por usuario y servidor, limitada a las 24 intervenciones recientes.
+El panel web existente continúa siendo opcional y requiere OAuth2 de Discord y HTTPS. Con esas variables configuradas, el dashboard muestra también perfiles DIVINE, XP acumulada, insignias e invitaciones solicitadas. No activa OAuth2 automáticamente ni crea un dominio por sí mismo.
 
-### Variables nuevas de Railway
-- `GROQ_API_KEY`: clave privada de Groq; guardarla únicamente en Railway Variables.
-- `DIOS_AI_MODEL`: modelo de API, por defecto `openai/gpt-oss-120b`.
-- `TAVILY_API_KEY`: clave de búsqueda web Tavily.
-- `DIOS_SEARCH_MODE=both`: búsqueda automática y comando manual.
-- `DIOS_AI_CHANNEL_NAME=「🧠」dios`: nombre del canal que crea `/activar_dios` si todavía no existe.
-- `DIOS_AI_MAX_CONCURRENT=3`: máximo de respuestas de IA procesadas al mismo tiempo (valor configurable entre 1 y 8).
+La página pública de presentación queda disponible en `https://TU-DOMINIO-RAILWAY/recruitment`. Podés compartir ese enlace en una comunidad o publicación relacionada con Roblox. La página pública muestra la presentación y el enlace oficial configurado por el staff. La persona decide por sí misma si ingresa al servidor; DIOS no envía mensajes privados promocionales a cuentas externas.
 
-Conservá `DISCORD_TOKEN` y `DIOS_DB_PATH=/app/data/dios.sqlite3`. El volumen de Railway debe seguir montado en `/app/data` para que la memoria y el canal activo sobrevivan a los reinicios.
+En Discord Developer Portal, la Redirect URI debe seguir siendo exactamente `https://TU-DOMINIO-RAILWAY/auth/callback`. El comando `/publicar_reclutamiento_vbk enlace` guarda el enlace oficial que usa tanto el panel de Discord como la página externa.
 
-### Instalación
-1. Reemplazá los archivos del repositorio por los de esta versión y hacé Commit.
-2. En Railway agregá `GROQ_API_KEY` y `TAVILY_API_KEY` en Variables. Configurá `DIOS_AI_MODEL=openai/gpt-oss-120b`.
-3. Confirmá que el volumen esté montado en `/app/data`. Para crear el canal, el bot necesita **Administrar canales**. Para preparar los permisos del canal, necesita **Administrar roles**. En el canal de entrada debe poder ver y enviar mensajes, crear hilos privados, enviar mensajes en hilos, administrar hilos y administrar mensajes (para invitar al usuario al hilo privado).
-4. Confirmá que Message Content Intent siga habilitado en Discord Developer Portal.
-5. Desplegá la versión y ejecutá `/activar_dios` una vez para actualizar permisos y publicar el panel. El canal principal quedará en solo lectura para los miembros.
-6. Probá el botón **Abrir mi conversación privada** o `/conversar`. Escribí dentro del hilo que se genere y comprobá con otra cuenta que los dos hilos no se pueden ver entre sí.
+## Verificación local
 
-**Nota:** DIOS puede mantener conversaciones y contexto, pero sigue siendo un asistente de IA, no una conciencia real. No puede operar fuera de las capacidades y permisos que Discord y sus servicios de API le conceden.
+Desde la raíz del proyecto:
+
+```bash
+python -m py_compile bot.py divine_system.py dios_features.py dios_v2.py ai_core.py ai_actions.py ai_memory.py ai_search.py storage.py web_panel.py
+```
+
+El chequeo de sintaxis no sustituye una prueba conectada a Discord y Railway. La validación final de permisos, intents, API Groq y persistencia se realiza en el despliegue real.

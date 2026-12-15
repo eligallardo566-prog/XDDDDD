@@ -321,6 +321,8 @@ async def register_v2_commands(bot: discord.Client) -> None:
         except Exception:
             await interaction.response.send_message("Ya estás inscripto en ese evento.", ephemeral=True)
             return
+        from divine_system import record_event_signup
+        await record_event_signup(interaction.guild.id, interaction.user.id)
         await interaction.response.send_message(f"✅ Te inscribiste en **{event['name']}** (evento #{evento_id}).", ephemeral=True)
 
     @bot.tree.command(name="salir_evento", description="Cancela tu inscripción a un evento")
@@ -412,26 +414,27 @@ async def register_v2_commands(bot: discord.Client) -> None:
         await interaction.followup.send("🗄️ Exportación generada. Contiene hasta 500 registros recientes por sección; compartila únicamente con personal autorizado.", file=file, ephemeral=True)
         await write_audit(interaction.guild, "Exportación de base de datos", interaction.user.mention, "DIOS Database", "Resumen JSON generado")
 
-    @bot.tree.command(name="dios_estado", description="Muestra el estado general de DIOS 2.0")
+    @bot.tree.command(name="dios_estado", description="Muestra el estado general de VBK DIVINE SYSTEM")
     @app_commands.guild_only()
     async def dios_estado(interaction: discord.Interaction):
         latency = round(getattr(bot, "latency", 0) * 1000)
         count = len(bot.tree.get_commands(guild=discord.Object(id=GUILD_ID)))
         panel = "Activo" if getattr(bot, "web_panel_enabled", False) else "Pendiente de configurar OAuth2"
-        release = await fetchone("SELECT value FROM settings WHERE guild_id=? AND key=?", (interaction.guild.id, RELEASE_KEY))
+        release = await fetchone("SELECT value FROM settings WHERE guild_id=? AND key=?", (interaction.guild.id, "release_vbk_divine_system_4_0_published"))
         body = (f"**Conexión Discord:** ✅ Conectado\n**Latencia:** {latency} ms\n"
                 f"**Comandos del servidor:** {count}\n**Panel web:** {panel}\n"
-                f"**Comunicado 2.0:** {'Publicado' if release else 'Pendiente'}\n"
+                f"**Comunicado DIVINE:** {'Publicado' if release and release.get('value') else 'Pendiente'}\n"
                 f"**Base de datos:** `{Path(DB_PATH).name}`")
-        await interaction.response.send_message(embed=make_embed("🏛️ DIOS 2.0 · SYSTEM STATUS", body, GOLD, "system_status"), ephemeral=True)
+        await interaction.response.send_message(embed=make_embed("🏛️ VBK DIVINE SYSTEM · SYSTEM STATUS", body, GOLD, "system_status"), ephemeral=True)
 
-    @bot.tree.command(name="publicar_actualizacion_dios", description="Publica el comunicado de DIOS 2.0 en announcements")
+    @bot.tree.command(name="publicar_actualizacion_dios", description="Publica el comunicado de VBK DIVINE SYSTEM en announcements")
     @app_commands.guild_only()
     async def publicar_actualizacion_dios(interaction: discord.Interaction, forzar: bool = False):
         if not is_staff(interaction.user):
             await interaction.response.send_message("Comando reservado al staff.", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
-        ok, message = await publish_release_announcement(bot, force=forzar)
+        from divine_system import publish_divine_release_announcement
+        ok, message = await publish_divine_release_announcement(bot, force=forzar)
         await interaction.followup.send(("✅ " if ok else "⚠️ ") + message, ephemeral=True)
 

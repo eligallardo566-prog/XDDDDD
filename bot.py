@@ -4,8 +4,9 @@ import discord
 from discord import app_commands
 from storage import init_db
 from dios_features import register_commands, register_listeners
-from dios_v2 import register_v2_commands, publish_release_announcement
+from dios_v2 import register_v2_commands
 from ai_core import register_ai_commands
+from divine_system import init_divine_db, register_divine_commands, publish_divine_release_announcement
 
 # ============================================================
 # THE VBK RENAISSANCE | ULTIMATE PLAYGROUNDS
@@ -669,13 +670,15 @@ class VBKBot(discord.Client):
 
     async def setup_hook(self):
         await init_db()
+        await init_divine_db()
         await register_commands(self, STAFF_GUIDE_PAGES)
         await register_v2_commands(self)
         await register_ai_commands(self)
+        await register_divine_commands(self)
         if not os.getenv("GROQ_API_KEY"):
-            print("DIOS 3.0: falta GROQ_API_KEY; los comandos de IA no estarán activos hasta configurarla.")
+            print("DIOS · VBK DIVINE SYSTEM: falta GROQ_API_KEY; los comandos de IA no estarán activos hasta configurarla.")
         if not os.getenv("TAVILY_API_KEY"):
-            print("DIOS 3.0: falta TAVILY_API_KEY; la búsqueda web no estará disponible hasta configurarla.")
+            print("DIOS · VBK DIVINE SYSTEM: falta TAVILY_API_KEY; la búsqueda web no estará disponible hasta configurarla.")
         await register_listeners(self)
         guild = discord.Object(id=GUILD_ID)
         self.tree.copy_global_to(guild=guild)
@@ -707,10 +710,10 @@ bot = VBKBot()
 async def on_ready():
     print(f"Conectado como {bot.user} — {CLAN_NAME}")
     try:
-        ok, message = await publish_release_announcement(bot)
-        print(f"DIOS 2.0 announcement: {message}")
+        ok, message = await publish_divine_release_announcement(bot)
+        print(f"VBK DIVINE SYSTEM announcement: {message}")
     except Exception as exc:
-        print(f"No se pudo publicar el comunicado DIOS 2.0: {type(exc).__name__}: {exc}")
+        print(f"No se pudo publicar el comunicado DIVINE: {type(exc).__name__}: {exc}")
 
 @bot.event
 async def on_member_join(member: discord.Member):

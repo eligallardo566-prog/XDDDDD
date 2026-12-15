@@ -691,9 +691,16 @@ async def register_commands(bot: discord.Client, staff_guide_pages=None) -> None
             await interaction.response.send_message("No existe ese enfrentamiento.", ephemeral=True); return
         if ganador.id not in (match['player1_id'], match['player2_id']):
             await interaction.response.send_message("El ganador debe ser uno de los participantes registrados.", ephemeral=True); return
+        if match.get("status") == "finalizado":
+            await interaction.response.send_message("Ese enfrentamiento ya está cerrado. El resultado y sus recompensas no se pueden duplicar.", ephemeral=True); return
         await execute("UPDATE matches SET winner_id=?,status='finalizado' WHERE id=?", (ganador.id, enfrentamiento_id))
-        await write_audit(interaction.guild, "Victoria registrada", interaction.user.mention, ganador.mention, f"Enfrentamiento #{enfrentamiento_id}")
-        await interaction.response.send_message(f"🏆 Victoria registrada: {ganador.mention} ganó el enfrentamiento **#{enfrentamiento_id}**.")
+        from divine_system import record_competitive_result
+        awarded = await record_competitive_result(
+            interaction.guild.id, enfrentamiento_id, match["player1_id"], match["player2_id"], ganador.id
+        )
+        await write_audit(interaction.guild, "Victoria registrada", interaction.user.mention, ganador.mention, f"Enfrentamiento #{enfrentamiento_id}; recompensas DIVINE: {'sí' if awarded else 'ya procesadas'}")
+        reward_text = "\n✨ Recompensas VBK DIVINE: +35 XP al ganador y +15 XP al otro participante." if awarded else ""
+        await interaction.response.send_message(f"🏆 Victoria registrada: {ganador.mention} ganó el enfrentamiento **#{enfrentamiento_id}**.{reward_text}")
 
     @bot.tree.command(name="ranking", description="Muestra la clasificación por victorias registradas")
     @app_commands.guild_only()
@@ -882,12 +889,14 @@ async def register_listeners(bot: discord.Client) -> None:
                 return
 
         content = message.content.strip().lower()
+        reward_eligible = True
         key = (message.guild.id, message.author.id)
         now = time.monotonic()
         bucket = recent_messages[key]
         bucket.append((content, now))
         repeated = [entry for entry in bucket if entry[0] == content and now - entry[1] <= ANTI_SPAM_CONFIG["window_seconds"]]
         if ANTI_SPAM_CONFIG["enabled"] and content and len(content) > 4 and len(repeated) >= ANTI_SPAM_CONFIG["repeat_limit"] and now - spam_notice_at.get(key, 0) > 15:
+            reward_eligible = False
             spam_notice_at[key] = now
             perms = message.channel.permissions_for(message.guild.me)
             if perms.manage_messages:
@@ -898,6 +907,7 @@ async def register_listeners(bot: discord.Client) -> None:
             await send_staff_log(message.guild, "🚦 Detección de mensajes repetidos", f"**Miembro:** {message.author.mention}\n**Canal:** {message.channel.mention}\n**Texto detectado:** {discord.utils.escape_markdown(message.content[:180])}")
         suspicious = ("discord.gift/" in content or "free-nitro" in content or "nitro-gratis" in content or "steamcommunnity" in content)
         if suspicious and not is_staff(message.author):
+            reward_eligible = False
             perms = message.channel.permissions_for(message.guild.me)
             if perms.manage_messages:
                 try: await message.delete()
@@ -909,6 +919,14 @@ async def register_listeners(bot: discord.Client) -> None:
         if bot.user is not None:
             from ai_core import handle_channel_message
             await handle_channel_message(message)
+        # XP is earned only in ordinary server channels. AI private threads were
+        # returned above and are deliberately excluded from public activity rewards.
+        if reward_eligible:
+            try:
+                from divine_system import process_member_message
+                await process_member_message(message)
+            except Exception as exc:
+                print(f"VBK DIVINE progression warning: {type(exc).__name__}: {exc}")
 
     async def on_member_update(before: discord.Member, after: discord.Member):
         before_ids = {r.id for r in before.roles}; after_ids = {r.id for r in after.roles}
@@ -1020,7 +1038,7 @@ COMMAND_GROUPS.extend([
         ("/cancelar_evento", "Cancela un evento (staff)."),
         ("/base_datos", "Resumen de la base de datos."),
         ("/exportar_registros", "Exporta un resumen JSON (staff)."),
-        ("/dios_estado", "Estado general de DIOS 2.0."),
+        ("/dios_estado", "Estado general de VBK DIVINE SYSTEM."),
         ("/publicar_actualizacion_dios", "Publica el anuncio de lanzamiento."),
         ("/ver_inscriptos_evento", "Lista inscriptos en un evento (staff)."),
     ]),
@@ -1045,7 +1063,7 @@ COMMAND_GUIDE_PAGES.extend([
     ("🗄️ DIOS 2.0 — BASE DE DATOS Y WEB PANEL",
      "**`/base_datos`** — Resumen de registros y almacenamiento.\n"
      "**`/exportar_registros`** — Exporta un resumen JSON de los registros (staff).\n"
-     "**`/publicar_actualizacion_dios`** — Publica nuevamente el comunicado de DIOS 2.0.\n\n"
+     "**`/publicar_actualizacion_dios`** — Publica el comunicado de VBK DIVINE SYSTEM.\n\n"
      "El panel web se activa con OAuth2 de Discord y variables de Railway. Cuando está configurado, permite consultar métricas y administrar anuncios, eventos y postulaciones desde el navegador."),
 ])
 
@@ -1069,4 +1087,27 @@ COMMAND_GUIDE_PAGES.append((
     "**`/dios_memoria`** — Consultá cuántas intervenciones conserva o borrá tu memoria.\n"
     "**`/dios_staff`** — Consulta con contexto numérico interno, disponible solo para el staff autorizado.\n\n"
     "Los hilos privados son visibles para sus integrantes y para quienes tengan Administrar hilos según los permisos de Discord."
+))
+
+
+# VBK DIVINE SYSTEM 4.0 — nuevos comandos del ecosistema.
+COMMAND_GROUPS.append(("👑 VBK DIVINE SYSTEM — PROGRESO Y COMUNIDAD", [
+    ("/panel_divino", "Abre el centro personal con perfil, misiones y ranking."),
+    ("/perfil_divino", "Consulta nivel, XP, estadísticas e insignias."),
+    ("/misiones_divinas", "Muestra misiones diarias y sus recompensas."),
+    ("/ranking_divino", "Clasificación general por experiencia DIVINE."),
+    ("/recompensar_vbk", "Otorga XP por una contribución destacada (staff)."),
+    ("/publicar_reclutamiento_vbk", "Publica una presentación con solicitud voluntaria de invitación."),
+    ("/divine_estado", "Métricas de progresión, insignias y reclutamiento (staff)."),
+]))
+COMMAND_GUIDE_PAGES.append((
+    "👑 VBK DIVINE SYSTEM 4.0 — ECOSISTEMA",
+    "**`/panel_divino`** — Abre tu centro personal con botones para perfil, misiones y ranking.\n"
+    "**`/perfil_divino`** — Consulta tu nivel, XP, victorias, derrotas, Roblox e insignias.\n"
+    "**`/misiones_divinas`** — Revisa objetivos diarios de participación, competencia y eventos. Las misiones se reinician en UTC.\n"
+    "**`/ranking_divino`** — Clasificación del servidor por XP acumulada.\n"
+    "**`/recompensar_vbk`** — Otorga XP por una contribución verificable (Owner o Administrar servidor).\n"
+    "**`/publicar_reclutamiento_vbk`** — Publica la presentación oficial y configura la invitación. Cada interesado abre la información voluntariamente desde el botón.\n"
+    "**`/divine_estado`** — Métricas de perfiles, insignias, resultados e invitaciones (staff).\n\n"
+    "La página pública de reclutamiento es `/recruitment` en el dominio HTTPS de Railway cuando el panel web está activo. Muestra la presentación y el enlace oficial para que cada persona decida si ingresa."
 ))

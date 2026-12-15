@@ -1,4 +1,4 @@
-"""Cerebro conversacional de DIOS 3.0: hilos privados, roles, IA, memoria y búsqueda."""
+"""Cerebro conversacional de DIOS · VBK DIVINE SYSTEM: hilos privados, roles, IA, memoria y búsqueda."""
 from __future__ import annotations
 
 import asyncio
@@ -159,7 +159,7 @@ async def _get_or_create_private_thread(
                 ),
                 colour=0x8E65C5,
             )
-            embed.set_footer(text="THE VBK RENAISSANCE • DIOS 3.0")
+            embed.set_footer(text="THE VBK RENAISSANCE • DIOS · VBK DIVINE SYSTEM")
             await thread.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
         except Exception:
             try:
@@ -218,7 +218,7 @@ class PrivateChatEntryView(discord.ui.View):
 async def _publish_entry_panel(channel: discord.TextChannel) -> None:
     marker = ENTRY_PANEL_MARKER
     embed = discord.Embed(
-        title="🧠 DIOS 3.0 — TU CONVERSACIÓN, TU ESPACIO",
+        title="🧠 DIOS · VBK DIVINE SYSTEM — TU CONVERSACIÓN, TU ESPACIO",
         description=(
             "Un lugar para preguntar, aprender, pensar ideas o simplemente conversar. ✨\n\n"
             "**¿Cómo entrar?** Tocá el botón de abajo. DIOS abrirá o recuperará tu hilo privado y desde ahí podrán conversar sin mezclar los chats de otros miembros.\n\n"
@@ -513,7 +513,7 @@ async def register_ai_commands(bot: discord.Client) -> None:
                     target = await guild.create_text_channel(
                         AI_CHANNEL_NAME,
                         category=category,
-                        topic="Entrada a conversaciones privadas con DIOS 3.0 • cada miembro tendrá su propio hilo.",
+                        topic="Entrada a conversaciones privadas con DIOS · VBK DIVINE SYSTEM • cada miembro tendrá su propio hilo.",
                         reason=f"Canal de IA solicitado por {actor} ({actor.id})",
                     )
                     created = True
@@ -598,7 +598,7 @@ async def register_ai_commands(bot: discord.Client) -> None:
             return
         state = "creado y activado" if created else "configurado y activado"
         await interaction.followup.send(
-            f"🧠 DIOS 3.0 quedó **{state}** en {target.mention}. El canal es solo de entrada: cada miembro abre su hilo privado con el botón o `/conversar`.",
+            f"🧠 DIOS · VBK DIVINE SYSTEM quedó **{state}** en {target.mention}. El canal es solo de entrada: cada miembro abre su hilo privado con el botón o `/conversar`.",
             ephemeral=True,
         )
 
