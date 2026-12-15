@@ -939,14 +939,19 @@ async def register_listeners(bot: discord.Client) -> None:
                     await send_staff_log(guild, "🌙 Revisión de inactividad", "Miembros sin mensajes registrados en los últimos 30 días:\n" + "\n".join(f"• <@{r['user_id']}> — último registro {fmt_date(r['last_message_at'])}" for r in inactive))
                 await execute("INSERT INTO settings(guild_id,key,value) VALUES(?,?,?) ON CONFLICT(guild_id,key) DO UPDATE SET value=excluded.value", (guild.id, "last_inactive_notice", today))
 
-    bot.add_listener(on_message, "on_message")
-    bot.add_listener(on_member_update, "on_member_update")
-    bot.add_listener(on_guild_role_update, "on_guild_role_update")
-    bot.add_listener(on_guild_role_create, "on_guild_role_create")
-    bot.add_listener(on_guild_role_delete, "on_guild_role_delete")
-    bot.add_listener(on_guild_channel_update, "on_guild_channel_update")
-    bot.add_listener(on_guild_channel_create, "on_guild_channel_create")
-    bot.add_listener(on_guild_channel_delete, "on_guild_channel_delete")
+    # discord.Client no expone add_listener (ese método pertenece a commands.Bot).
+    # Client.event registra callbacks como métodos de evento del cliente.
+    for handler in (
+        on_message,
+        on_member_update,
+        on_guild_role_update,
+        on_guild_role_create,
+        on_guild_role_delete,
+        on_guild_channel_update,
+        on_guild_channel_create,
+        on_guild_channel_delete,
+    ):
+        bot.event(handler)
 
     if not getattr(bot, "_dios_maintenance_started", False):
         loop = tasks.loop(minutes=30)(maintenance)
