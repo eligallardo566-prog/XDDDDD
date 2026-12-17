@@ -30,3 +30,8 @@ Hacks y runeo están prohibidos. Solo el staff registra un caso como “Hacks co
 ## Próxima fase
 
 Los tableros por país no se activan todavía. La categoría central queda preparada para alojarlos en el futuro; la tabla de configuración ya usa `scope_key`, por lo que se podrán crear ámbitos nacionales después sin duplicar el ranking global.
+
+### Comando rápido de puntos
+`/rank_general miembro:@usuario operacion:dar cantidad:100` suma puntos.
+`/rank_general miembro:@usuario operacion:menos cantidad:50` resta puntos.
+El motivo es opcional; si se omite, DIOS guarda un motivo automático. Solo staff con permiso Administrar servidor puede usarlo. El comando anterior `/actualizar_rank` se conserva por compatibilidad.

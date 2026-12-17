@@ -125,3 +125,8 @@ El puntaje competitivo se almacena por separado del XP de actividad y niveles. L
 - Hacks y runeo están prohibidos. Los puntos competitivos están separados del XP normal de actividad y misiones.
 
 Tras el despliegue, ejecutá `/crear_ranking_general`. Podés volver a ejecutarlo si necesitás reparar o actualizar los paneles: no duplica los canales existentes. Conservá el volumen persistente `/app/data` y `dios.sqlite3`. Consultá `docs/RANKING_SYSTEM.md` para las reglas completas.
+
+### Comando rápido de puntos
+`/rank_general miembro:@usuario operacion:dar cantidad:100` suma puntos.
+`/rank_general miembro:@usuario operacion:menos cantidad:50` resta puntos.
+El motivo es opcional; si se omite, DIOS guarda un motivo automático. Solo staff con permiso Administrar servidor puede usarlo. El comando anterior `/actualizar_rank` se conserva por compatibilidad.

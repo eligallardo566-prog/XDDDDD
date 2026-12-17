@@ -1,0 +1,31 @@
+VBK DIVINE SYSTEM 4.3 — CENTRO DE RANKINGS
+
+NOVEDADES
+- /crear_ranking_general ahora crea/recupera la categoría 🏆・VBK RANKINGS.
+- Canales organizados dentro de la categoría:
+  - 🏆・ranking-general: tabla global de todos los países.
+  - 📜・reglas-ranking: reglamento oficial permanente.
+  - ⚔️・registro-competitivo: resultados de duelos y cambios manuales de puntos.
+  - 📢・novedades-ranking: panel informativo y accesos a cada canal.
+- El canal global anterior se reutiliza y se mueve a la categoría en lugar de duplicarse.
+- Los paneles de reglas y novedades se actualizan al volver a ejecutar el comando.
+- Cada duelo y ajuste manual se publica en el registro competitivo.
+- La categoría queda preparada para futuros canales de rankings nacionales; todavía no crea esos rankings.
+- Se agrega la tabla aditiva divine_ranking_hub para recordar IDs de categoría, canales y paneles.
+
+INSTALACIÓN
+1. Extraer el ZIP y subir todo su contenido a la raíz del repositorio GitHub.
+2. Hacer Commit changes y esperar el despliegue de Railway.
+3. Mantener las variables existentes y el volumen /app/data/dios.sqlite3.
+4. Ejecutar /crear_ranking_general en Discord. Si el sistema ya existía, el comando organiza canales previos y evita duplicados.
+
+PERMISOS DEL BOT
+Administrar canales, Administrar roles, Enviar mensajes, Insertar enlaces y Ver historial de mensajes.
+
+BASE DE DATOS
+Migración aditiva con CREATE TABLE IF NOT EXISTS. No elimina, reinicia ni reemplaza tablas existentes.
+
+### Comando rápido de puntos
+`/rank_general miembro:@usuario operacion:dar cantidad:100` suma puntos.
+`/rank_general miembro:@usuario operacion:menos cantidad:50` resta puntos.
+El motivo es opcional; si se omite, DIOS guarda un motivo automático. Solo staff con permiso Administrar servidor puede usarlo. El comando anterior `/actualizar_rank` se conserva por compatibilidad.

@@ -38,3 +38,8 @@ Discord muestra los comandos según la sincronización del árbol y los permisos
 - `/historial_rank [miembro]` — consulta los últimos movimientos propios; el staff puede consultar a otro integrante.
 
 Reglas: duelo limpio, ganador +100 / perdedor -50; hacks comprobados, ganador -100 / perdedor +100. Hacks y runeo están prohibidos. El saldo de puntos no puede quedar por debajo de cero. Los puntos competitivos se guardan separados del XP de actividad y niveles.
+
+### Comando rápido de puntos
+`/rank_general miembro:@usuario operacion:dar cantidad:100` suma puntos.
+`/rank_general miembro:@usuario operacion:menos cantidad:50` resta puntos.
+El motivo es opcional; si se omite, DIOS guarda un motivo automático. Solo staff con permiso Administrar servidor puede usarlo. El comando anterior `/actualizar_rank` se conserva por compatibilidad.

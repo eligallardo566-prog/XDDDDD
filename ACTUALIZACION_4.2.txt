@@ -1,0 +1,37 @@
+VBK DIVINE SYSTEM 4.2 — RANKING COMPETITIVO GLOBAL
+
+NOVEDADES
+- /crear_ranking_general crea el canal permanente 「🏆」ranking-general.
+- El ranking reúne a los integrantes del servidor sin separar países (ranking global).
+- La publicación única del canal se edita automáticamente al cambiar los puntos competitivos.
+- /actualizar_rank permite al staff sumar o restar puntos a un integrante mencionado.
+- /registrar_duelo registra ganador, perdedor y tipo de resultado:
+  - Duelo limpio: ganador +100 puntos; perdedor -50 puntos.
+  - Hacks comprobados: ganador -100 puntos; perdedor +100 puntos.
+- Los puntos nunca bajan de cero. Los duelos limpios mantienen además las recompensas históricas de progreso (+35 XP ganador / +15 XP participante), sin contaminar el ranking. Los hacks y el runeo están prohibidos; esta versión aplica la regla de puntos definida para hacks, pero no inventa una sanción numérica para runeo. Los hacks y el runeo están prohibidos; esta versión aplica la regla de puntos definida para hacks, pero no inventa una sanción numérica para runeo.
+- El rol 👑┃Top 1 se asigna al primer puesto y se mueve al nuevo líder cuando cambia la clasificación.
+- /mi_posicion muestra el puesto personal.
+- /historial_rank muestra los últimos 10 movimientos de puntos.
+- Cada ajuste y duelo queda guardado en el historial y en el registro de auditoría.
+
+SEPARACIÓN DE PUNTOS
+Los puntos del ranking competitivo se guardan en rank_points y se mantienen separados del XP de niveles, mensajes y misiones. Así, el XP de actividad no altera el ranking de duelos.
+
+INSTALACIÓN
+1. Extraé el ZIP.
+2. Subí TODO el contenido a la raíz del repositorio de GitHub, reemplazando archivos.
+3. Conservá las variables de Railway actuales.
+4. No borres, reinicies ni recrees el volumen /app/data ni el archivo dios.sqlite3.
+5. Esperá que Railway despliegue y comprobá los registros.
+
+PERMISOS
+DIOS necesita Administrar canales, Administrar roles, Ver canal, Enviar mensajes e Insertar enlaces para crear y mantener el ranking. El usuario que ejecuta los comandos de staff necesita Administrar servidor o ser propietario del servidor.
+
+RANKINGS POR PAÍS
+La tabla de tableros ya usa una clave de ámbito (scope_key), por lo que el ranking global queda preparado para sumar tableros nacionales en una fase posterior. Los comandos nacionales todavía no se activan en esta versión.
+
+BASE DE DATOS
+La migración agrega rank_points, tablas de movimientos y la configuración del tablero mediante CREATE TABLE IF NOT EXISTS / ALTER TABLE. No elimina tablas ni datos previos.
+
+VALIDACIÓN
+19 pruebas unitarias aprobadas y compilación de sintaxis de Python completada. No se ejecutó un despliegue real contra el servidor Discord o Railway desde este entorno.

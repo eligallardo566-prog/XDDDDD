@@ -1,0 +1,15 @@
+VBK DIVINE SYSTEM 4.4 — QUICK RANK COMMAND
+
+Nuevo comando principal:
+/rank_general miembro:@usuario operacion:dar cantidad:100
+/rank_general miembro:@usuario operacion:menos cantidad:50
+
+El motivo es opcional. Si no se indica, DIOS registra un motivo automático.
+Solo disponible para staff con permiso Administrar servidor.
+
+Se conserva /actualizar_rank como comando anterior compatible.
+Se mantienen auditoría, historial competitivo, actualización automática del ranking,
+protección contra bots y límite de puntos no negativos.
+
+Instalación: reemplazar los archivos del repositorio por el contenido de este ZIP.
+Conservar variables de Railway y el volumen /app/data con dios.sqlite3.

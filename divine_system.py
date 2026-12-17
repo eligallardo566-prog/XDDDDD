@@ -1115,25 +1115,25 @@ async def register_divine_commands(bot: discord.Client) -> None:
             ephemeral=True,
         )
 
-    @bot.tree.command(name="actualizar_rank", description="Suma o resta puntos competitivos a un integrante")
+    @bot.tree.command(name="rank_general", description="Dar o quitar puntos a un integrante del ranking general")
     @app_commands.guild_only()
     @app_commands.default_permissions(manage_guild=True)
     @app_commands.choices(operacion=[
-        app_commands.Choice(name="Sumar puntos", value="sumar"),
-        app_commands.Choice(name="Restar puntos", value="restar"),
+        app_commands.Choice(name="Dar", value="dar"),
+        app_commands.Choice(name="Menos", value="menos"),
     ])
     @app_commands.describe(
         miembro="Integrante al que se le modificarán los puntos",
-        operacion="Elegí si querés sumar o restar puntos del ranking",
+        operacion="Elegí dar o menos",
         cantidad="Cantidad de puntos (1 a 5000)",
-        motivo="Motivo que quedará guardado en el historial",
+        motivo="Motivo opcional que quedará guardado en el historial",
     )
-    async def actualizar_rank(
+    async def rank_general(
         interaction: discord.Interaction,
         miembro: discord.Member,
         operacion: app_commands.Choice[str],
         cantidad: app_commands.Range[int, 1, 5000],
-        motivo: app_commands.Range[str, 4, 250],
+        motivo: app_commands.Range[str, 4, 250] = None,
     ):
         guild = interaction.guild
         if not guild or not isinstance(interaction.user, discord.Member) or not _staff_can_manage(interaction.user, guild):
@@ -1142,8 +1142,8 @@ async def register_divine_commands(bot: discord.Client) -> None:
         if miembro.bot:
             await interaction.response.send_message("El ranking competitivo está reservado a integrantes humanos.", ephemeral=True)
             return
-        clean_reason = str(motivo).strip()
-        delta = int(cantidad) if operacion.value == "sumar" else -int(cantidad)
+        clean_reason = str(motivo).strip() if motivo else f"Ajuste manual mediante /rank_general ({operacion.value})"
+        delta = int(cantidad) if operacion.value == "dar" else -int(cantidad)
         await interaction.response.defer(ephemeral=True, thinking=True)
         before, after, applied_delta = await _apply_rank_change(
             guild.id, miembro.id, delta, clean_reason,
@@ -1167,11 +1167,58 @@ async def register_divine_commands(bot: discord.Client) -> None:
             timestamp=utcnow(),
         )
         await _post_ranking_event(guild.id, log_embed)
-        action_word = "sumaron" if operacion.value == "sumar" else "restaron"
+        action_word = "sumaron" if operacion.value == "dar" else "restaron"
         await interaction.followup.send(
             f"✅ A {miembro.mention} se le {action_word} **{abs(applied_delta):,} puntos**.\n"
             f"**Antes:** {before:,} PTS · **Ahora:** {after:,} PTS\n"
             f"**Motivo:** {discord.utils.escape_markdown(clean_reason)}",
+            ephemeral=True,
+        )
+
+    @bot.tree.command(name="actualizar_rank", description="(Compatibilidad) Suma o resta puntos competitivos a un integrante")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(manage_guild=True)
+    @app_commands.choices(operacion=[
+        app_commands.Choice(name="Sumar puntos", value="sumar"),
+        app_commands.Choice(name="Restar puntos", value="restar"),
+    ])
+    async def actualizar_rank(
+        interaction: discord.Interaction,
+        miembro: discord.Member,
+        operacion: app_commands.Choice[str],
+        cantidad: app_commands.Range[int, 1, 5000],
+        motivo: app_commands.Range[str, 4, 250],
+    ):
+        # Mantiene el comando anterior para servidores que ya lo utilizaban.
+        guild = interaction.guild
+        if not guild or not isinstance(interaction.user, discord.Member) or not _staff_can_manage(interaction.user, guild):
+            await interaction.response.send_message("Comando reservado al staff con permiso Administrar servidor.", ephemeral=True)
+            return
+        if miembro.bot:
+            await interaction.response.send_message("El ranking competitivo está reservado a integrantes humanos.", ephemeral=True)
+            return
+        clean_reason = str(motivo).strip()
+        delta = int(cantidad) if operacion.value == "sumar" else -int(cantidad)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        before, after, applied_delta = await _apply_rank_change(
+            guild.id, miembro.id, delta, clean_reason,
+            actor_id=interaction.user.id, source="ajuste_staff", refresh=True,
+        )
+        await execute(
+            "INSERT INTO audit_records(guild_id,action,actor,target,details,created_at) VALUES(?,?,?,?,?,?)",
+            (guild.id, "Ajuste manual de puntos de ranking", interaction.user.mention, miembro.mention,
+             f"Solicitado: {delta:+d} PTS · Aplicado: {applied_delta:+d} PTS · Total: {before} → {after} · Motivo: {clean_reason[:350]}", stamp()),
+        )
+        log_embed = discord.Embed(
+            title="📊 AJUSTE DE PUNTOS",
+            description=(f"**Integrante:** {miembro.mention}\n**Staff:** {interaction.user.mention}\n"
+                         f"**Cambio:** {applied_delta:+,} PTS\n**Balance:** {before:,} → {after:,} PTS\n"
+                         f"**Motivo:** {discord.utils.escape_markdown(clean_reason)}"),
+            colour=GOLD if applied_delta >= 0 else PURPLE, timestamp=utcnow(),
+        )
+        await _post_ranking_event(guild.id, log_embed)
+        await interaction.followup.send(
+            f"✅ Ajuste aplicado a {miembro.mention}: **{applied_delta:+,} puntos**. Total: **{after:,} PTS**.",
             ephemeral=True,
         )
 

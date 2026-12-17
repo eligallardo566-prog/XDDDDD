@@ -1,1 +1,6 @@
 VBK DIVINE SYSTEM 4.3 — RANKING HUB STRUCTURE
+
+### Comando rápido de puntos
+`/rank_general miembro:@usuario operacion:dar cantidad:100` suma puntos.
+`/rank_general miembro:@usuario operacion:menos cantidad:50` resta puntos.
+El motivo es opcional; si se omite, DIOS guarda un motivo automático. Solo staff con permiso Administrar servidor puede usarlo. El comando anterior `/actualizar_rank` se conserva por compatibilidad.
