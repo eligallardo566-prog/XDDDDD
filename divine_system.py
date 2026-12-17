@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import re
 import time
+import json
 import asyncio
+import aiosqlite
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Optional
@@ -15,7 +17,7 @@ from typing import Optional
 import discord
 from discord import app_commands
 
-from storage import execute, fetchall, fetchone
+from storage import DB_PATH, execute, fetchall, fetchone
 
 GUILD_ID = 1581203480410849302
 PURPLE = 0x7B45B8
@@ -25,6 +27,9 @@ DARK = 0x21182B
 _XP_READY_AT: dict[tuple[int, int], float] = {}
 _XP_LOCKS: dict[tuple[int, int], asyncio.Lock] = {}
 _RANKING_BOT: discord.Client | None = None
+_RANKING_REFRESH_LOCKS: dict[int, asyncio.Lock] = {}
+_RANKING_ROLE_LOCKS: dict[int, asyncio.Lock] = {}
+_RANKING_OUTBOX_LOCKS: dict[int, asyncio.Lock] = {}
 TOP_ONE_ROLE_NAME = "👑┃Top 1"
 RANKING_CATEGORY_NAME = "🏆・VBK RANKINGS"
 RANKING_CHANNELS = {
@@ -138,6 +143,15 @@ async def init_divine_db() -> None:
             news_message_id INTEGER,
             updated_at TEXT NOT NULL
         )""",
+        """CREATE TABLE IF NOT EXISTS divine_rank_event_outbox (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            guild_id INTEGER NOT NULL,
+            payload_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            delivered_at TEXT
+        )""",
+        """CREATE INDEX IF NOT EXISTS idx_divine_rank_outbox_pending
+            ON divine_rank_event_outbox(guild_id,delivered_at,id)""",
         """CREATE TABLE IF NOT EXISTS divine_recruitment_requests (
             guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
             consented_at TEXT NOT NULL, request_count INTEGER NOT NULL DEFAULT 1,
@@ -245,24 +259,71 @@ async def _apply_rank_change(
     source: str = "competitive",
     refresh: bool = True,
 ) -> tuple[int, int, int]:
-    """Change competitive ranking points only; normal activity XP is separate."""
-    async with _xp_lock(guild_id, user_id):
-        profile = await ensure_profile(guild_id, user_id)
-        before = max(0, int(profile.get("rank_points", 0)))
-        after = clamp_rank_points(before, delta)
-        applied_delta = after - before
-        await execute(
-            "UPDATE divine_profiles SET rank_points=?,updated_at=? WHERE guild_id=? AND user_id=?",
-            (after, stamp(), guild_id, user_id),
-        )
-        await execute(
-            "INSERT INTO divine_rank_transactions(guild_id,user_id,actor_id,delta,points_before,points_after,reason,source,created_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?)",
-            (guild_id, user_id, actor_id, applied_delta, before, after, str(reason)[:500], str(source)[:40], stamp()),
-        )
+    """Atomically update balance, transaction history and a durable log event."""
+    lock = _xp_lock(guild_id, user_id)
+    async with lock:
+        now = stamp()
+        async with aiosqlite.connect(DB_PATH, timeout=20) as db:
+            db.row_factory = aiosqlite.Row
+            await db.execute("PRAGMA busy_timeout=20000")
+            await db.execute("BEGIN IMMEDIATE")
+            try:
+                await db.execute(
+                    "INSERT OR IGNORE INTO divine_profiles "
+                    "(guild_id,user_id,xp,rank_points,level,wins,losses,created_at,updated_at) "
+                    "VALUES(?,?,0,0,1,0,0,?,?)",
+                    (guild_id, user_id, now, now),
+                )
+                cursor = await db.execute(
+                    "SELECT rank_points FROM divine_profiles WHERE guild_id=? AND user_id=?",
+                    (guild_id, user_id),
+                )
+                row = await cursor.fetchone()
+                before = max(0, int(row["rank_points"] if row else 0))
+                after = clamp_rank_points(before, int(delta))
+                applied_delta = after - before
+                await db.execute(
+                    "UPDATE divine_profiles SET rank_points=?,updated_at=? WHERE guild_id=? AND user_id=?",
+                    (after, now, guild_id, user_id),
+                )
+                await db.execute(
+                    "INSERT INTO divine_rank_transactions "
+                    "(guild_id,user_id,actor_id,delta,points_before,points_after,reason,source,created_at) "
+                    "VALUES(?,?,?,?,?,?,?,?,?)",
+                    (guild_id, user_id, actor_id, applied_delta, before, after,
+                     str(reason)[:500], str(source)[:40], now),
+                )
+                title = "⚔️ MOVIMIENTO COMPETITIVO" if source == "duelo" else "📊 AJUSTE DE PUNTOS"
+                event = discord.Embed(
+                    title=title,
+                    description=(
+                        f"**Integrante:** <@{user_id}>\n"
+                        f"**Responsable:** {f'<@{actor_id}>' if actor_id else 'DIOS'}\n"
+                        f"**Cambio:** {applied_delta:+,} PTS\n"
+                        f"**Balance:** {before:,} → {after:,} PTS\n"
+                        f"**Origen:** {discord.utils.escape_markdown(str(source))}\n"
+                        f"**Detalle:** {discord.utils.escape_markdown(str(reason)[:700])}"
+                    ),
+                    colour=GOLD if applied_delta >= 0 else PURPLE,
+                    timestamp=utcnow(),
+                )
+                await db.execute(
+                    "INSERT INTO divine_rank_event_outbox(guild_id,payload_json,created_at) VALUES(?,?,?)",
+                    (guild_id, json.dumps(event.to_dict(), ensure_ascii=False), now),
+                )
+                await db.commit()
+            except Exception:
+                await db.rollback()
+                raise
     print(f"VBK RANK: guild={guild_id} user={user_id} {applied_delta:+d} points reason={str(reason)[:80]}")
+    # Discord output is deliberately outside the committed SQLite transaction:
+    # if Discord is down, the event remains queued and will be retried on reconnect.
     if refresh:
-        await _refresh_ranking_board(guild_id)
+        try:
+            await _flush_ranking_outbox(guild_id)
+            await _refresh_ranking_board(guild_id)
+        except Exception as exc:
+            print(f"VBK ranking: actualización pendiente; puntos guardados: {type(exc).__name__}: {exc}")
     return before, after, applied_delta
 
 
@@ -394,42 +455,96 @@ async def record_competitive_result(
     actor_id: int | None = None,
     reason: str = "Resultado registrado por el staff",
 ) -> bool:
+    """Commit the match, both balances, both history rows and both log events atomically."""
     if winner_id not in {player1_id, player2_id} or player1_id == player2_id:
         return False
     loser_id = player2_id if winner_id == player1_id else player1_id
-    inserted = await execute(
-        "INSERT OR IGNORE INTO divine_competitive_awards(match_id,guild_id,winner_id,loser_id,hacks_detected,awarded_at) "
-        "VALUES(?,?,?,?,?,?)",
-        (match_id, guild_id, winner_id, loser_id, int(hacks_detected), stamp()),
-    )
-    if not inserted:
-        return False
-
-    await ensure_profile(guild_id, winner_id)
-    await ensure_profile(guild_id, loser_id)
-    await execute("UPDATE divine_profiles SET wins=wins+1,updated_at=? WHERE guild_id=? AND user_id=?", (stamp(), guild_id, winner_id))
-    await execute("UPDATE divine_profiles SET losses=losses+1,updated_at=? WHERE guild_id=? AND user_id=?", (stamp(), guild_id, loser_id))
-
     winner_delta, loser_delta = competitive_xp_delta(hacks_detected)
-    label = "Hacks detectados" if hacks_detected else "Duelo limpio"
-    await _apply_rank_change(
-        guild_id, winner_id, winner_delta,
-        f"{label} · ganador del duelo #{match_id} · {reason}",
-        actor_id=actor_id, source="duelo", refresh=False,
-    )
-    await _apply_rank_change(
-        guild_id, loser_id, loser_delta,
-        f"{label} · perdedor del duelo #{match_id} · {reason}",
-        actor_id=actor_id, source="duelo", refresh=False,
-    )
-    # Conserva las recompensas históricas de progreso DIVINE en duelos limpios.
-    # Estas recompensas alimentan niveles/insignias, nunca rank_points.
-    if not hacks_detected:
-        await _award_xp(guild_id, winner_id, 35, f"recompensa de enfrentamiento limpio #{match_id}")
-        await _award_xp(guild_id, loser_id, 15, f"participación en enfrentamiento limpio #{match_id}")
-    await _update_daily(guild_id, winner_id, "combat_ticks")
-    await _update_daily(guild_id, loser_id, "combat_ticks")
-    await _refresh_ranking_board(guild_id)
+    label = "Hacks comprobados" if hacks_detected else "Duelo limpio"
+    now = stamp()
+    reason = str(reason)[:450]
+
+    async with aiosqlite.connect(DB_PATH, timeout=20) as db:
+        db.row_factory = aiosqlite.Row
+        await db.execute("PRAGMA busy_timeout=20000")
+        await db.execute("BEGIN IMMEDIATE")
+        try:
+            cursor = await db.execute(
+                "INSERT OR IGNORE INTO divine_competitive_awards "
+                "(match_id,guild_id,winner_id,loser_id,hacks_detected,awarded_at) VALUES(?,?,?,?,?,?)",
+                (match_id, guild_id, winner_id, loser_id, int(hacks_detected), now),
+            )
+            if cursor.rowcount != 1:
+                await db.rollback()
+                return False
+
+            for user_id in (winner_id, loser_id):
+                await db.execute(
+                    "INSERT OR IGNORE INTO divine_profiles "
+                    "(guild_id,user_id,xp,rank_points,level,wins,losses,created_at,updated_at) "
+                    "VALUES(?,?,0,0,1,0,0,?,?)",
+                    (guild_id, user_id, now, now),
+                )
+
+            for user_id, delta, stat_column, tx_reason in (
+                (winner_id, winner_delta, "wins", f"{label} · ganador del duelo #{match_id} · {reason}"),
+                (loser_id, loser_delta, "losses", f"{label} · perdedor del duelo #{match_id} · {reason}"),
+            ):
+                cursor = await db.execute(
+                    "SELECT rank_points FROM divine_profiles WHERE guild_id=? AND user_id=?",
+                    (guild_id, user_id),
+                )
+                profile = await cursor.fetchone()
+                before = max(0, int(profile["rank_points"] if profile else 0))
+                after = clamp_rank_points(before, delta)
+                applied_delta = after - before
+                await db.execute(
+                    f"UPDATE divine_profiles SET rank_points=?,{stat_column}={stat_column}+1,updated_at=? "
+                    "WHERE guild_id=? AND user_id=?",
+                    (after, now, guild_id, user_id),
+                )
+                await db.execute(
+                    "INSERT INTO divine_rank_transactions "
+                    "(guild_id,user_id,actor_id,delta,points_before,points_after,reason,source,created_at) "
+                    "VALUES(?,?,?,?,?,?,?,?,?)",
+                    (guild_id, user_id, actor_id, applied_delta, before, after, tx_reason[:500], "duelo", now),
+                )
+                event = discord.Embed(
+                    title="⚔️ MOVIMIENTO COMPETITIVO · RESULTADO VALIDADO",
+                    description=(
+                        f"**Integrante:** <@{user_id}>\n"
+                        f"**Responsable:** {f'<@{actor_id}>' if actor_id else 'DIOS'}\n"
+                        f"**Resultado:** {discord.utils.escape_markdown(label)}\n"
+                        f"**Rol en el duelo:** {'Ganador' if user_id == winner_id else 'Perdedor'}\n"
+                        f"**Cambio:** {applied_delta:+,} PTS\n"
+                        f"**Balance:** {before:,} → {after:,} PTS\n"
+                        f"**Detalle:** {discord.utils.escape_markdown(reason)}"
+                    ),
+                    colour=PURPLE if hacks_detected else GOLD,
+                    timestamp=utcnow(),
+                )
+                await db.execute(
+                    "INSERT INTO divine_rank_event_outbox(guild_id,payload_json,created_at) VALUES(?,?,?)",
+                    (guild_id, json.dumps(event.to_dict(), ensure_ascii=False), now),
+                )
+            await db.commit()
+        except Exception:
+            await db.rollback()
+            raise
+
+    # These legacy progress rewards remain separate from competitive points.
+    try:
+        if not hacks_detected:
+            await _award_xp(guild_id, winner_id, 35, f"recompensa de enfrentamiento limpio #{match_id}")
+            await _award_xp(guild_id, loser_id, 15, f"participación en enfrentamiento limpio #{match_id}")
+        await _update_daily(guild_id, winner_id, "combat_ticks")
+        await _update_daily(guild_id, loser_id, "combat_ticks")
+    except Exception as exc:
+        print(f"VBK ranking: el resultado quedó guardado, pero falló el progreso secundario: {type(exc).__name__}: {exc}")
+    try:
+        await _refresh_ranking_board(guild_id)
+    except Exception as exc:
+        print(f"VBK ranking: resultado guardado; sincronización pendiente: {type(exc).__name__}: {exc}")
     return True
 
 
@@ -677,121 +792,216 @@ async def _ensure_hub_post(
     return await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
 
 
+def _outbox_lock(guild_id: int) -> asyncio.Lock:
+    lock = _RANKING_OUTBOX_LOCKS.get(guild_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _RANKING_OUTBOX_LOCKS[guild_id] = lock
+    return lock
+
+
+async def _flush_ranking_outbox(guild_id: int) -> int:
+    """Deliver durable rank events in order; failed sends remain pending."""
+    client = _RANKING_BOT
+    if client is None or not client.is_ready():
+        return 0
+    hub = await fetchone("SELECT log_channel_id FROM divine_ranking_hub WHERE guild_id=?", (guild_id,))
+    if not hub:
+        return 0
+    async with _outbox_lock(guild_id):
+        channel = client.get_channel(int(hub["log_channel_id"]))
+        if channel is None:
+            try:
+                channel = await client.fetch_channel(int(hub["log_channel_id"]))
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException) as exc:
+                print(f"VBK ranking outbox: canal de registro no disponible: {type(exc).__name__}")
+                return 0
+        if not isinstance(channel, discord.TextChannel):
+            return 0
+        me = channel.guild.me or (client.user and channel.guild.get_member(client.user.id))
+        if me and not channel.permissions_for(me).send_messages:
+            print("VBK ranking outbox: faltan permisos Enviar mensajes en #registro-competitivo.")
+            return 0
+        delivered = 0
+        while delivered < 1000:
+            rows = await fetchall(
+                "SELECT id,payload_json FROM divine_rank_event_outbox "
+                "WHERE guild_id=? AND delivered_at IS NULL ORDER BY id ASC LIMIT 100",
+                (guild_id,),
+            )
+            if not rows:
+                break
+            for row in rows:
+                try:
+                    embed = discord.Embed.from_dict(json.loads(row["payload_json"]))
+                    for attempt in range(3):
+                        try:
+                            await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+                            await execute(
+                                "UPDATE divine_rank_event_outbox SET delivered_at=? WHERE id=? AND delivered_at IS NULL",
+                                (stamp(), int(row["id"])),
+                            )
+                            delivered += 1
+                            break
+                        except discord.Forbidden:
+                            print("VBK ranking outbox: Discord denegó el envío; evento conservado en cola.")
+                            return delivered
+                        except discord.HTTPException as exc:
+                            if attempt == 2:
+                                print(f"VBK ranking outbox: evento {row['id']} pendiente: {type(exc).__name__}")
+                                return delivered
+                            await asyncio.sleep(1 + attempt)
+                except (ValueError, TypeError, KeyError) as exc:
+                    print(f"VBK ranking outbox: evento {row['id']} inválido: {type(exc).__name__}")
+                    return delivered
+        return delivered
+
+
 async def _post_ranking_event(guild_id: int, embed: discord.Embed) -> None:
-    hub = await fetchone(
-        "SELECT log_channel_id FROM divine_ranking_hub WHERE guild_id=?",
-        (guild_id,),
-    )
-    if not hub or not _RANKING_BOT or not _RANKING_BOT.is_ready():
-        return
-    channel = _RANKING_BOT.get_channel(int(hub["log_channel_id"]))
-    if channel is None:
-        try:
-            channel = await _RANKING_BOT.fetch_channel(int(hub["log_channel_id"]))
-        except discord.HTTPException:
-            return
-    if isinstance(channel, discord.TextChannel):
-        try:
-            await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
-        except discord.HTTPException as exc:
-            print(f"VBK ranking: no se pudo publicar el registro: {type(exc).__name__}")
+    """Queue a supplementary competitive event before attempting Discord delivery."""
+    try:
+        await execute(
+            "INSERT INTO divine_rank_event_outbox(guild_id,payload_json,created_at) VALUES(?,?,?)",
+            (guild_id, json.dumps(embed.to_dict(), ensure_ascii=False), stamp()),
+        )
+        await _flush_ranking_outbox(guild_id)
+    except Exception as exc:
+        print(f"VBK ranking: evento guardado/entrega pendiente: {type(exc).__name__}: {exc}")
 
 
-async def _sync_top_one_role(guild: discord.Guild, *, create_role: bool = False) -> None:
-    role = discord.utils.get(guild.roles, name=TOP_ONE_ROLE_NAME)
-    if role is None and create_role:
-        try:
-            role = await _get_or_create_top_one_role(guild)
-        except discord.HTTPException as exc:
-            print(f"VBK ranking: no se pudo crear el rol Top 1: {type(exc).__name__}")
-            return
-    if role is None:
-        return
-
-    rows = await fetchall(
-        "SELECT user_id FROM divine_profiles WHERE guild_id=? AND rank_points>0 "
-        "ORDER BY rank_points DESC,wins DESC,user_id ASC LIMIT 1",
-        (guild.id,),
-    )
-    new_user_id = int(rows[0]["user_id"]) if rows else None
-    old_value = await _setting_value(guild.id, "divine_top_one_user")
-    old_user_id = int(old_value) if old_value and old_value.isdigit() else None
-
-    if old_user_id and old_user_id != new_user_id:
-        old_member = guild.get_member(old_user_id)
-        if old_member is None:
+async def _sync_top_one_role(guild: discord.Guild, *, create_role: bool = False) -> bool:
+    """Reconcile the Top 1 role against the real leaderboard, including stale holders."""
+    lock = _RANKING_ROLE_LOCKS.setdefault(guild.id, asyncio.Lock())
+    async with lock:
+        role = discord.utils.get(guild.roles, name=TOP_ONE_ROLE_NAME)
+        if role is None and create_role:
             try:
-                old_member = await guild.fetch_member(old_user_id)
-            except discord.HTTPException:
-                old_member = None
-        if old_member and role in old_member.roles:
-            try:
-                await old_member.remove_roles(role, reason="VBK DIVINE SYSTEM: cambio del primer puesto")
+                role = await _get_or_create_top_one_role(guild)
             except discord.HTTPException as exc:
-                print(f"VBK ranking: no se pudo retirar Top 1: {type(exc).__name__}")
+                print(f"VBK ranking: no se pudo crear el rol Top 1: {type(exc).__name__}")
+                return False
+        if role is None:
+            return False
 
-    if new_user_id:
-        member = guild.get_member(new_user_id)
-        if member is None:
-            try:
-                member = await guild.fetch_member(new_user_id)
-            except discord.HTTPException:
-                member = None
-        if member and role not in member.roles:
-            try:
-                await member.add_roles(role, reason="VBK DIVINE SYSTEM: primer puesto global")
-            except discord.HTTPException as exc:
-                print(f"VBK ranking: no se pudo asignar Top 1: {type(exc).__name__}")
-        await _set_setting(guild.id, "divine_top_one_user", str(new_user_id))
-    else:
-        await _set_setting(guild.id, "divine_top_one_user", "")
+        bot_member = guild.me
+        if bot_member is None and _RANKING_BOT and _RANKING_BOT.user:
+            bot_member = guild.get_member(_RANKING_BOT.user.id)
+        if bot_member is None or role >= bot_member.top_role:
+            print("VBK ranking: el rol Top 1 debe estar debajo del rol más alto de DIOS.")
+            return False
+
+        try:
+            if not guild.chunked:
+                await guild.chunk(cache=True)
+        except (discord.HTTPException, discord.ClientException) as exc:
+            print(f"VBK ranking: no se pudo completar la caché de miembros: {type(exc).__name__}")
+
+        rows = await fetchall(
+            "SELECT user_id FROM divine_profiles WHERE guild_id=? AND rank_points>0 "
+            "ORDER BY rank_points DESC,wins DESC,user_id ASC LIMIT 1",
+            (guild.id,),
+        )
+        new_user_id = int(rows[0]["user_id"]) if rows else None
+        winner = None
+        if new_user_id:
+            winner = guild.get_member(new_user_id)
+            if winner is None:
+                try:
+                    winner = await guild.fetch_member(new_user_id)
+                except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                    winner = None
+            if winner is None:
+                print(f"VBK ranking: el líder {new_user_id} no está disponible en el servidor; Top 1 queda pendiente.")
+                return False
+            if winner.top_role >= bot_member.top_role:
+                print(f"VBK ranking: no se puede asignar Top 1 a {new_user_id}; su rol supera la jerarquía de DIOS.")
+                return False
+
+        # Remove stale Top 1 holders, not just the previous ID stored in settings.
+        known_members = {member.id: member for member in [*guild.members, *role.members]}
+        stale_holders = [member for member in known_members.values() if role in member.roles and member.id != new_user_id]
+        removal_failed = False
+        for member in stale_holders:
+            removed = False
+            for attempt in range(3):
+                try:
+                    await member.remove_roles(role, reason="VBK DIVINE SYSTEM: reconciliar el Top 1 global")
+                    removed = True
+                    break
+                except discord.HTTPException as exc:
+                    if attempt == 2:
+                        removal_failed = True
+                        print(f"VBK ranking: no se pudo retirar Top 1 de {member.id}: {type(exc).__name__}")
+                    else:
+                        await asyncio.sleep(1 + attempt)
+            if not removed:
+                continue
+
+        if winner and role not in winner.roles:
+            for attempt in range(3):
+                try:
+                    await winner.add_roles(role, reason="VBK DIVINE SYSTEM: primer puesto global")
+                    break
+                except discord.HTTPException as exc:
+                    if attempt == 2:
+                        print(f"VBK ranking: no se pudo asignar Top 1 a {winner.id}: {type(exc).__name__}")
+                        return False
+                    await asyncio.sleep(1 + attempt)
+        await _set_setting(guild.id, "divine_top_one_user", str(new_user_id or ""))
+        return not removal_failed
 
 
 async def _refresh_ranking_board(guild_id: int) -> None:
-    """Edit the one persistent global ranking post whenever competitive points change."""
+    """Serialize board edits and reconcile the Top 1 role on every refresh."""
     client = _RANKING_BOT
     if client is None or not client.is_ready():
         return
-    guild = client.get_guild(guild_id)
-    if guild is None:
-        return
-
-    config = await fetchone(
-        "SELECT channel_id,message_id FROM divine_ranking_boards WHERE guild_id=? AND scope_key='global'",
-        (guild_id,),
-    )
-    if config:
-        channel = guild.get_channel(int(config["channel_id"]))
-        if channel is None:
-            try:
-                channel = await client.fetch_channel(int(config["channel_id"]))
-            except discord.HTTPException:
-                channel = None
-        if isinstance(channel, discord.TextChannel):
-            embed = await make_ranking_embed(guild_id)
-            message = None
-            message_id = config.get("message_id")
-            if message_id:
+    lock = _RANKING_REFRESH_LOCKS.setdefault(guild_id, asyncio.Lock())
+    async with lock:
+        guild = client.get_guild(guild_id)
+        if guild is None:
+            return
+        config = await fetchone(
+            "SELECT channel_id,message_id FROM divine_ranking_boards WHERE guild_id=? AND scope_key='global'",
+            (guild_id,),
+        )
+        if config:
+            channel = guild.get_channel(int(config["channel_id"]))
+            if channel is None:
                 try:
-                    message = await channel.fetch_message(int(message_id))
-                except discord.NotFound:
-                    message = None
-                except discord.HTTPException as exc:
-                    print(f"VBK ranking: error al buscar publicación: {type(exc).__name__}")
-            try:
-                if message:
-                    await message.edit(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+                    channel = await client.fetch_channel(int(config["channel_id"]))
+                except (discord.NotFound, discord.Forbidden, discord.HTTPException) as exc:
+                    print(f"VBK ranking: canal del tablero no disponible: {type(exc).__name__}")
+                    channel = None
+            if isinstance(channel, discord.TextChannel):
+                me = guild.me or (client.user and guild.get_member(client.user.id))
+                perms = channel.permissions_for(me) if me else None
+                if perms and (not perms.send_messages or not perms.embed_links):
+                    print("VBK ranking: faltan permisos para editar el tablero general.")
                 else:
-                    message = await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
-                await execute(
-                    "UPDATE divine_ranking_boards SET message_id=?,updated_at=? WHERE guild_id=? AND scope_key='global'",
-                    (message.id, stamp(), guild_id),
-                )
-            except discord.HTTPException as exc:
-                print(f"VBK ranking: no se pudo actualizar el canal: {type(exc).__name__}")
-
-    # Si ya existe el rol Top 1, el liderazgo se sincroniza aunque no haya canal configurado.
-    await _sync_top_one_role(guild)
+                    embed = await make_ranking_embed(guild_id)
+                    message = None
+                    message_id = config.get("message_id")
+                    if message_id:
+                        try:
+                            message = await channel.fetch_message(int(message_id))
+                        except discord.NotFound:
+                            message = None
+                        except discord.HTTPException as exc:
+                            print(f"VBK ranking: error al buscar publicación: {type(exc).__name__}")
+                    try:
+                        if message:
+                            await message.edit(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+                        else:
+                            message = await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+                        await execute(
+                            "UPDATE divine_ranking_boards SET message_id=?,updated_at=? WHERE guild_id=? AND scope_key='global'",
+                            (message.id, stamp(), guild_id),
+                        )
+                    except discord.HTTPException as exc:
+                        print(f"VBK ranking: no se pudo actualizar el canal: {type(exc).__name__}")
+        await _sync_top_one_role(guild, create_role=bool(config))
+        await _flush_ranking_outbox(guild_id)
 
 
 
@@ -937,6 +1147,15 @@ async def publish_divine_release_announcement(bot: discord.Client, force: bool =
 async def register_divine_commands(bot: discord.Client) -> None:
     global _RANKING_BOT
     _RANKING_BOT = bot
+
+    async def _divine_ranking_ready():
+        for guild in list(bot.guilds):
+            try:
+                await _refresh_ranking_board(guild.id)
+            except Exception as exc:
+                print(f"VBK ranking: sincronización de inicio pendiente en {guild.id}: {type(exc).__name__}: {exc}")
+
+    bot.add_listener(_divine_ranking_ready, "on_ready")
     bot.add_view(DivineHomeView())
     bot.add_view(RecruitmentOptInView())
 
@@ -993,6 +1212,49 @@ async def register_divine_commands(bot: discord.Client) -> None:
             await interaction.response.send_message("Usá este comando dentro de VBK.", ephemeral=True)
             return
         await interaction.response.send_message(embed=await make_ranking_embed(interaction.guild.id))
+
+    @bot.tree.command(name="reparar_ranking", description="Reconcilia el Top 1, el panel y los registros pendientes")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(manage_guild=True)
+    async def reparar_ranking(interaction: discord.Interaction):
+        guild = interaction.guild
+        if not guild or not isinstance(interaction.user, discord.Member) or not _staff_can_manage(interaction.user, guild):
+            await interaction.response.send_message("Comando reservado al staff con permiso Administrar servidor.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        role_ok = await _sync_top_one_role(guild, create_role=True)
+        await _refresh_ranking_board(guild.id)
+        await _flush_ranking_outbox(guild.id)
+        pending_row = await fetchone(
+            "SELECT COUNT(*) AS total FROM divine_rank_event_outbox WHERE guild_id=? AND delivered_at IS NULL",
+            (guild.id,),
+        ) or {}
+        leader = await fetchone(
+            "SELECT user_id,rank_points FROM divine_profiles WHERE guild_id=? AND rank_points>0 "
+            "ORDER BY rank_points DESC,wins DESC,user_id ASC LIMIT 1",
+            (guild.id,),
+        )
+        pending = int(pending_row.get("total", 0))
+        role = discord.utils.get(guild.roles, name=TOP_ONE_ROLE_NAME)
+        leader_has_role = False
+        if leader and role:
+            leader_member = guild.get_member(int(leader["user_id"]))
+            if leader_member is None:
+                try:
+                    leader_member = await guild.fetch_member(int(leader["user_id"]))
+                except discord.HTTPException:
+                    leader_member = None
+            leader_has_role = bool(leader_member and role in leader_member.roles)
+        status = "✅ Top 1 sincronizado" if role_ok and (not leader or leader_has_role) else "⚠️ Revisá jerarquía/permisos de roles"
+        log_status = "✅ Registro al día" if pending == 0 else f"⚠️ {pending} evento(s) pendientes; revisá permisos del canal de registro"
+        leader_text = (
+            f"<@{int(leader['user_id'])}> · **{int(leader['rank_points']):,} PTS**"
+            if leader else "Sin líder todavía"
+        )
+        await interaction.followup.send(
+            f"**Diagnóstico del ranking completado**\n{status}\n{log_status}\n**Líder:** {leader_text}",
+            ephemeral=True,
+        )
 
     @bot.tree.command(name="crear_ranking_general", description="Crea la categoría y todos los canales del ranking VBK")
     @app_commands.guild_only()
@@ -1102,7 +1364,8 @@ async def register_divine_commands(bot: discord.Client) -> None:
             "log_channel_id=excluded.log_channel_id,news_channel_id=excluded.news_channel_id,news_message_id=excluded.news_message_id,updated_at=excluded.updated_at",
             (guild.id, category.id, rules_channel.id, rules_message.id, log_channel.id, news_channel.id, news_message.id, stamp()),
         )
-        await _sync_top_one_role(guild)
+        await _sync_top_one_role(guild, create_role=True)
+        await _flush_ranking_outbox(guild.id)
         await interaction.followup.send(
             f"✅ **Centro de rankings creado y conectado.**\n"
             f"**Categoría:** {category.name}\n"
@@ -1154,19 +1417,6 @@ async def register_divine_commands(bot: discord.Client) -> None:
             (guild.id, "Ajuste manual de puntos de ranking", interaction.user.mention, miembro.mention,
              f"Solicitado: {delta:+d} PTS · Aplicado: {applied_delta:+d} PTS · Total: {before} → {after} · Motivo: {clean_reason[:350]}", stamp()),
         )
-        log_embed = discord.Embed(
-            title="📊 AJUSTE DE PUNTOS",
-            description=(
-                f"**Integrante:** {miembro.mention}\n"
-                f"**Staff:** {interaction.user.mention}\n"
-                f"**Cambio:** {applied_delta:+,} PTS\n"
-                f"**Balance:** {before:,} → {after:,} PTS\n"
-                f"**Motivo:** {discord.utils.escape_markdown(clean_reason)}"
-            ),
-            colour=GOLD if applied_delta >= 0 else PURPLE,
-            timestamp=utcnow(),
-        )
-        await _post_ranking_event(guild.id, log_embed)
         action_word = "sumaron" if operacion.value == "dar" else "restaron"
         await interaction.followup.send(
             f"✅ A {miembro.mention} se le {action_word} **{abs(applied_delta):,} puntos**.\n"
@@ -1209,14 +1459,6 @@ async def register_divine_commands(bot: discord.Client) -> None:
             (guild.id, "Ajuste manual de puntos de ranking", interaction.user.mention, miembro.mention,
              f"Solicitado: {delta:+d} PTS · Aplicado: {applied_delta:+d} PTS · Total: {before} → {after} · Motivo: {clean_reason[:350]}", stamp()),
         )
-        log_embed = discord.Embed(
-            title="📊 AJUSTE DE PUNTOS",
-            description=(f"**Integrante:** {miembro.mention}\n**Staff:** {interaction.user.mention}\n"
-                         f"**Cambio:** {applied_delta:+,} PTS\n**Balance:** {before:,} → {after:,} PTS\n"
-                         f"**Motivo:** {discord.utils.escape_markdown(clean_reason)}"),
-            colour=GOLD if applied_delta >= 0 else PURPLE, timestamp=utcnow(),
-        )
-        await _post_ranking_event(guild.id, log_embed)
         await interaction.followup.send(
             f"✅ Ajuste aplicado a {miembro.mention}: **{applied_delta:+,} puntos**. Total: **{after:,} PTS**.",
             ephemeral=True,
@@ -1252,7 +1494,8 @@ async def register_divine_commands(bot: discord.Client) -> None:
         hacks = resultado.value == "hacks"
         winner_delta, loser_delta = competitive_xp_delta(hacks)
         await interaction.response.defer(ephemeral=True, thinking=True)
-        match_id = time.time_ns()
+        # La ID de la interacción es estable para los reintentos de la misma acción.
+        match_id = int(interaction.id)
         recorded = await record_competitive_result(
             guild.id, match_id, ganador.id, perdedor.id, ganador.id,
             hacks_detected=hacks, actor_id=interaction.user.id, reason=str(observacion).strip(),

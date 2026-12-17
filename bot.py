@@ -3,7 +3,7 @@ import asyncio
 import discord
 from discord import app_commands
 from storage import init_db, fetchone
-from dios_features import register_commands, register_listeners
+from dios_features import register_commands, register_listeners, _get_or_create_muted_role, _apply_muted_overwrites, MUTED_ROLE_NAME
 from dios_v2 import register_v2_commands
 from ai_core import register_ai_commands
 from divine_system import init_divine_db, register_divine_commands, publish_divine_release_announcement, ensure_profile, _refresh_ranking_board
@@ -717,6 +717,23 @@ async def on_ready():
 
 @bot.event
 async def on_member_join(member: discord.Member):
+    # Restaura los silencios permanentes activos si la persona vuelve al servidor.
+    active_mute = await fetchone(
+        "SELECT id FROM sanctions WHERE guild_id=? AND target_id=? AND kind='mute_permanente' AND active=1 ORDER BY id DESC LIMIT 1",
+        (member.guild.id, member.id),
+    )
+    if active_mute:
+        try:
+            muted_role = discord.utils.get(member.guild.roles, name=MUTED_ROLE_NAME)
+            if muted_role is None:
+                muted_role = await _get_or_create_muted_role(member.guild)
+                await _apply_muted_overwrites(member.guild, muted_role)
+            bot_member = member.guild.me
+            if bot_member and muted_role < bot_member.top_role and muted_role not in member.roles:
+                await member.add_roles(muted_role, reason="DIOS: restaurar un silencio permanente activo")
+        except discord.HTTPException as exc:
+            print(f"DIOS moderation: no se pudo restaurar el silencio de {member.id}: {type(exc).__name__}")
+
     # Crea una ficha inicial sin puntos; los países se incorporarán en una fase posterior.
     await ensure_profile(member.guild.id, member.id)
     await _refresh_ranking_board(member.guild.id)

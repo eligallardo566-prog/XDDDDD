@@ -30,6 +30,60 @@ STAFF_NAMES = set(ROLE_NAMES[:7])
 recent_messages: dict[tuple[int, int], deque] = defaultdict(lambda: deque(maxlen=8))
 spam_notice_at: dict[tuple[int, int], float] = {}
 ANTI_SPAM_CONFIG = {"enabled": True, "repeat_limit": 4, "window_seconds": 12}
+MUTED_ROLE_NAME = "🔇┃Muted"
+
+
+def _can_act_on_member(actor: discord.Member, target: discord.Member, bot_member: discord.Member) -> tuple[bool, str]:
+    if target.id == actor.id or target.guild.owner_id == target.id:
+        return False, "No se puede aplicar esta acción a esa cuenta."
+    if target.top_role >= actor.top_role and actor.id != actor.guild.owner_id:
+        return False, "Tu rol debe estar por encima del integrante que querés moderar."
+    if target.top_role >= bot_member.top_role:
+        return False, "El rol más alto del integrante está por encima del rol de DIOS. Reubicá el rol de DIOS más arriba."
+    return True, ""
+
+
+def _muted_overwrite() -> discord.PermissionOverwrite:
+    return discord.PermissionOverwrite(
+        send_messages=False,
+        add_reactions=False,
+        send_messages_in_threads=False,
+        create_public_threads=False,
+        create_private_threads=False,
+        send_voice_messages=False,
+        speak=False,
+    )
+
+
+async def _get_or_create_muted_role(guild: discord.Guild) -> discord.Role:
+    role = discord.utils.get(guild.roles, name=MUTED_ROLE_NAME)
+    if role is None:
+        role = await guild.create_role(
+            name=MUTED_ROLE_NAME,
+            colour=discord.Colour(0x777777),
+            permissions=discord.Permissions.none(),
+            hoist=False,
+            mentionable=False,
+            reason="DIOS: rol para silencios permanentes de moderación",
+        )
+    return role
+
+
+async def _apply_muted_overwrites(guild: discord.Guild, role: discord.Role) -> int:
+    """Apply the permanent-mute deny to categories and channels not inheriting it."""
+    changed = 0
+    overwrite = _muted_overwrite()
+    for category in guild.categories:
+        await category.set_permissions(role, overwrite=overwrite, reason="DIOS: configurar silencio permanente")
+        changed += 1
+    for channel in guild.channels:
+        if isinstance(channel, discord.CategoryChannel):
+            continue
+        if channel.category is not None and channel.permissions_synced:
+            continue
+        await channel.set_permissions(role, overwrite=overwrite, reason="DIOS: configurar silencio permanente")
+        changed += 1
+    return changed
 
 
 def set_anti_spam_config(enabled: bool, repeat_limit: int, window_seconds: int) -> None:
@@ -174,6 +228,14 @@ COMMAND_GROUPS = [
         ("/auditoria", "Muestra las acciones recientes del registro de auditoría de Discord."),
         ("/staff_online", "Lista miembros del staff que aparecen conectados."),
         ("/bloquear_usuario", "Aplica timeout temporal para restringir la participación de un miembro."),
+        ("/banear", "Banea permanentemente a un miembro."),
+        ("/desbanear", "Revoca un baneo usando el ID de Discord."),
+        ("/kickear", "Expulsa a un miembro del servidor."),
+        ("/mute", "Silencia por tiempo limitado o de forma permanente."),
+        ("/unmute", "Retira un timeout o el rol Muted."),
+        ("/advertir", "Registra una advertencia formal."),
+        ("/slap", "Envía una interacción amistosa ficticia."),
+        ("/limpiar", "Elimina hasta 100 mensajes del canal (staff)."),
     ]),
     ("⚔️ CLANES Y RECLUTAMIENTO", [
         ("/postularse", "Registra una solicitud de ingreso al clan."),
@@ -376,6 +438,236 @@ async def register_commands(bot: discord.Client, staff_guide_pages=None) -> None
             await interaction.response.send_message("Discord rechazó la acción. Revisá permisos y jerarquía del rol de DIOS.", ephemeral=True)
         except discord.HTTPException as exc:
             await interaction.response.send_message(f"No se pudo aplicar la sanción: `{type(exc).__name__}`.", ephemeral=True)
+
+    @bot.tree.command(name="banear", description="Banea permanentemente a un integrante del servidor")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(ban_members=True)
+    async def banear(interaction: discord.Interaction, miembro: discord.Member, motivo: str, notificar: bool = True):
+        if not await staff_gate(interaction): return
+        actor = interaction.user
+        guild = interaction.guild
+        bot_member = guild.me or (guild.get_member(bot.user.id) if bot.user else None)
+        if not (actor.guild_permissions.administrator or actor.guild_permissions.ban_members):
+            await interaction.response.send_message("Necesitás el permiso Banear miembros.", ephemeral=True); return
+        if bot_member is None or not bot_member.guild_permissions.ban_members:
+            await interaction.response.send_message("DIOS necesita el permiso Banear miembros.", ephemeral=True); return
+        allowed, why = _can_act_on_member(actor, miembro, bot_member)
+        if not allowed:
+            await interaction.response.send_message(why, ephemeral=True); return
+        reason = clean(motivo, 800)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        if notificar:
+            try: await miembro.send(f"Fuiste baneado de **{guild.name}**. Motivo: {reason}")
+            except discord.HTTPException: pass
+        try:
+            await miembro.ban(reason=reason, delete_message_seconds=0)
+            await execute("INSERT INTO sanctions(guild_id,target_id,moderator_id,kind,reason,created_at,expires_at) VALUES(?,?,?,?,?,?,NULL)",
+                          (guild.id, miembro.id, actor.id, "baneo", reason, stamp()))
+            await write_audit(guild, "Baneo permanente", actor.mention, f"{miembro} ({miembro.id})", reason)
+            await interaction.followup.send(f"🔨 **Baneo aplicado.** ID: `{miembro.id}` · Motivo: {reason}", ephemeral=True)
+        except discord.Forbidden:
+            await interaction.followup.send("Discord rechazó el baneo. Revisá la jerarquía y el permiso Banear miembros de DIOS.", ephemeral=True)
+        except discord.HTTPException as exc:
+            await interaction.followup.send(f"No se pudo completar el baneo: `{type(exc).__name__}`.", ephemeral=True)
+
+    @bot.tree.command(name="desbanear", description="Retira el baneo de un usuario mediante su ID de Discord")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(ban_members=True)
+    async def desbanear(interaction: discord.Interaction, usuario_id: str, motivo: str = "Baneo revocado por el staff"):
+        if not await staff_gate(interaction): return
+        if not (interaction.user.guild_permissions.administrator or interaction.user.guild_permissions.ban_members):
+            await interaction.response.send_message("Necesitás el permiso Banear miembros.", ephemeral=True); return
+        if not usuario_id.isdigit() or not (17 <= len(usuario_id) <= 20):
+            await interaction.response.send_message("Ingresá un ID de Discord válido (17 a 20 dígitos).", ephemeral=True); return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            user = await bot.fetch_user(int(usuario_id))
+            await interaction.guild.unban(user, reason=clean(motivo, 800))
+            await execute("UPDATE sanctions SET active=0 WHERE guild_id=? AND target_id=? AND kind='baneo' AND active=1",
+                          (interaction.guild.id, int(usuario_id)))
+            await write_audit(interaction.guild, "Baneo revocado", interaction.user.mention, f"{user} ({user.id})", clean(motivo, 800))
+            await interaction.followup.send(f"✅ Se retiró el baneo de **{discord.utils.escape_markdown(str(user))}**.", ephemeral=True)
+        except discord.NotFound:
+            await interaction.followup.send("Ese usuario no figura entre los baneados.", ephemeral=True)
+        except discord.Forbidden:
+            await interaction.followup.send("DIOS no tiene permiso para gestionar baneos.", ephemeral=True)
+        except discord.HTTPException as exc:
+            await interaction.followup.send(f"No se pudo retirar el baneo: `{type(exc).__name__}`.", ephemeral=True)
+
+    @bot.tree.command(name="kickear", description="Expulsa a un integrante del servidor")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(kick_members=True)
+    async def kickear(interaction: discord.Interaction, miembro: discord.Member, motivo: str, notificar: bool = True):
+        if not await staff_gate(interaction): return
+        actor, guild = interaction.user, interaction.guild
+        bot_member = guild.me or (guild.get_member(bot.user.id) if bot.user else None)
+        if not (actor.guild_permissions.administrator or actor.guild_permissions.kick_members):
+            await interaction.response.send_message("Necesitás el permiso Expulsar miembros.", ephemeral=True); return
+        if bot_member is None or not bot_member.guild_permissions.kick_members:
+            await interaction.response.send_message("DIOS necesita el permiso Expulsar miembros.", ephemeral=True); return
+        allowed, why = _can_act_on_member(actor, miembro, bot_member)
+        if not allowed:
+            await interaction.response.send_message(why, ephemeral=True); return
+        reason = clean(motivo, 800)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        if notificar:
+            try: await miembro.send(f"Fuiste expulsado de **{guild.name}**. Podés volver a ingresar con una invitación válida. Motivo: {reason}")
+            except discord.HTTPException: pass
+        try:
+            await miembro.kick(reason=reason)
+            await execute("INSERT INTO sanctions(guild_id,target_id,moderator_id,kind,reason,created_at,expires_at) VALUES(?,?,?,?,?,?,NULL)",
+                          (guild.id, miembro.id, actor.id, "expulsion", reason, stamp()))
+            await write_audit(guild, "Expulsión aplicada", actor.mention, f"{miembro} ({miembro.id})", reason)
+            await interaction.followup.send(f"✅ {discord.utils.escape_markdown(miembro.display_name)} fue expulsado. Motivo: {reason}", ephemeral=True)
+        except discord.Forbidden:
+            await interaction.followup.send("Discord rechazó la expulsión. Revisá la jerarquía y el permiso de DIOS.", ephemeral=True)
+        except discord.HTTPException as exc:
+            await interaction.followup.send(f"No se pudo expulsar: `{type(exc).__name__}`.", ephemeral=True)
+
+    @bot.tree.command(name="mute", description="Silencia temporalmente o permanentemente a un integrante")
+    @app_commands.guild_only()
+    @app_commands.choices(duracion=[
+        app_commands.Choice(name="1 hora", value="1h"),
+        app_commands.Choice(name="6 horas", value="6h"),
+        app_commands.Choice(name="12 horas", value="12h"),
+        app_commands.Choice(name="1 día", value="1d"),
+        app_commands.Choice(name="7 días", value="7d"),
+        app_commands.Choice(name="14 días", value="14d"),
+        app_commands.Choice(name="28 días (máximo Discord)", value="28d"),
+        app_commands.Choice(name="Permanente (rol Muted)", value="permanente"),
+    ])
+    async def mute(interaction: discord.Interaction, miembro: discord.Member, duracion: app_commands.Choice[str], motivo: str):
+        if not await staff_gate(interaction): return
+        actor, guild = interaction.user, interaction.guild
+        bot_member = guild.me or (guild.get_member(bot.user.id) if bot.user else None)
+        reason = clean(motivo, 800)
+        if duracion.value == "permanente":
+            if not (actor.guild_permissions.administrator or actor.guild_permissions.manage_roles):
+                await interaction.response.send_message("Para un silencio permanente necesitás Administrar roles.", ephemeral=True); return
+            if bot_member is None or not bot_member.guild_permissions.manage_roles:
+                await interaction.response.send_message("DIOS necesita Administrar roles para crear y asignar el rol Muted.", ephemeral=True); return
+        else:
+            if not (actor.guild_permissions.administrator or actor.guild_permissions.moderate_members):
+                await interaction.response.send_message("Necesitás Moderar miembros para aplicar un mute temporal.", ephemeral=True); return
+            if bot_member is None or not bot_member.guild_permissions.moderate_members:
+                await interaction.response.send_message("DIOS necesita Moderar miembros para aplicar el mute temporal.", ephemeral=True); return
+        if bot_member is None:
+            await interaction.response.send_message("No pude identificar el rol de DIOS.", ephemeral=True); return
+        allowed, why = _can_act_on_member(actor, miembro, bot_member)
+        if not allowed:
+            await interaction.response.send_message(why, ephemeral=True); return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            expires = None
+            if duracion.value == "permanente":
+                role = await _get_or_create_muted_role(guild)
+                if role >= bot_member.top_role:
+                    await interaction.followup.send("El rol Muted debe estar por debajo del rol más alto de DIOS.", ephemeral=True); return
+                await _apply_muted_overwrites(guild, role)
+                await miembro.add_roles(role, reason=reason)
+                kind = "mute_permanente"
+                label = "permanentemente (rol Muted)"
+            else:
+                hours = {"1h": 1, "6h": 6, "12h": 12, "1d": 24, "7d": 168, "14d": 336, "28d": 672}[duracion.value]
+                expires_dt = utcnow() + timedelta(hours=hours)
+                await miembro.timeout(expires_dt, reason=reason)
+                expires = expires_dt.isoformat(timespec="seconds")
+                kind = "mute_temporal"
+                label = f"durante {hours} horas"
+            await execute("INSERT INTO sanctions(guild_id,target_id,moderator_id,kind,reason,created_at,expires_at) VALUES(?,?,?,?,?,?,?)",
+                          (guild.id, miembro.id, actor.id, kind, reason, stamp(), expires))
+            await write_audit(guild, "Silencio aplicado", actor.mention, miembro.mention, f"Duración: {label} · Motivo: {reason}")
+            await interaction.followup.send(f"🔇 {miembro.mention} quedó silenciado **{label}**. Motivo: {reason}", ephemeral=True)
+        except discord.Forbidden:
+            await interaction.followup.send("Discord rechazó el mute. Revisá jerarquía, permisos y los canales del servidor.", ephemeral=True)
+        except discord.HTTPException as exc:
+            await interaction.followup.send(f"No se pudo completar el mute: `{type(exc).__name__}`.", ephemeral=True)
+
+    @bot.tree.command(name="unmute", description="Retira el silencio temporal o permanente de un integrante")
+    @app_commands.guild_only()
+    async def unmute(interaction: discord.Interaction, miembro: discord.Member, motivo: str = "Silencio retirado por el staff"):
+        if not await staff_gate(interaction): return
+        actor, guild = interaction.user, interaction.guild
+        bot_member = guild.me or (guild.get_member(bot.user.id) if bot.user else None)
+        if bot_member is None:
+            await interaction.response.send_message("No pude identificar el rol de DIOS.", ephemeral=True); return
+        muted_role = discord.utils.get(guild.roles, name=MUTED_ROLE_NAME)
+        has_role = bool(muted_role and muted_role in miembro.roles)
+        has_timeout = miembro.is_timed_out()
+        if not has_role and not has_timeout:
+            await interaction.response.send_message(f"{miembro.mention} no tiene un silencio activo.", ephemeral=True); return
+        if has_role and not (actor.guild_permissions.administrator or actor.guild_permissions.manage_roles):
+            await interaction.response.send_message("Necesitás Administrar roles para retirar el silencio permanente.", ephemeral=True); return
+        if has_timeout and not (actor.guild_permissions.administrator or actor.guild_permissions.moderate_members):
+            await interaction.response.send_message("Necesitás Moderar miembros para retirar el timeout.", ephemeral=True); return
+        if has_role and not bot_member.guild_permissions.manage_roles:
+            await interaction.response.send_message("DIOS necesita Administrar roles para retirar Muted.", ephemeral=True); return
+        if has_timeout and not bot_member.guild_permissions.moderate_members:
+            await interaction.response.send_message("DIOS necesita Moderar miembros para quitar el timeout.", ephemeral=True); return
+        if miembro.top_role >= bot_member.top_role and miembro.id != guild.owner_id:
+            await interaction.response.send_message("El rol más alto del integrante está por encima del rol de DIOS.", ephemeral=True); return
+        if miembro.top_role >= actor.top_role and actor.id != guild.owner_id:
+            await interaction.response.send_message("Tu rol debe estar por encima del integrante que querés desilenciar.", ephemeral=True); return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            if has_role:
+                await miembro.remove_roles(muted_role, reason=clean(motivo, 800))
+            if has_timeout:
+                await miembro.timeout(None, reason=clean(motivo, 800))
+            await execute("UPDATE sanctions SET active=0 WHERE guild_id=? AND target_id=? AND kind IN ('mute_permanente','mute_temporal','timeout') AND active=1",
+                          (guild.id, miembro.id))
+            await write_audit(guild, "Silencio retirado", actor.mention, miembro.mention, clean(motivo, 800))
+            await interaction.followup.send(f"🔊 Se retiró el silencio de {miembro.mention}.", ephemeral=True)
+        except discord.Forbidden:
+            await interaction.followup.send("Discord rechazó la acción. Revisá los permisos y la jerarquía de DIOS.", ephemeral=True)
+        except discord.HTTPException as exc:
+            await interaction.followup.send(f"No se pudo retirar el silencio: `{type(exc).__name__}`.", ephemeral=True)
+
+    @bot.tree.command(name="advertir", description="Registra una advertencia formal para un integrante")
+    @app_commands.guild_only()
+    async def advertir(interaction: discord.Interaction, miembro: discord.Member, motivo: str, notificar: bool = True):
+        if not await staff_gate(interaction): return
+        if not (interaction.user.guild_permissions.administrator or interaction.user.guild_permissions.manage_messages):
+            await interaction.response.send_message("Necesitás Administrar mensajes para emitir advertencias.", ephemeral=True); return
+        reason = clean(motivo, 800)
+        await execute("INSERT INTO sanctions(guild_id,target_id,moderator_id,kind,reason,created_at,expires_at) VALUES(?,?,?,?,?,?,NULL)",
+                      (interaction.guild.id, miembro.id, interaction.user.id, "advertencia", reason, stamp()))
+        await write_audit(interaction.guild, "Advertencia emitida", interaction.user.mention, miembro.mention, reason)
+        if notificar:
+            try: await miembro.send(f"Recibiste una advertencia en **{interaction.guild.name}**. Motivo: {reason}")
+            except discord.HTTPException: pass
+        await interaction.response.send_message(f"⚠️ Advertencia registrada para {miembro.mention}. Motivo: {reason}", ephemeral=True)
+
+    @bot.tree.command(name="slap", description="Envía un slap amistoso y ficticio a otro miembro")
+    @app_commands.guild_only()
+    async def slap(interaction: discord.Interaction, miembro: discord.Member):
+        if miembro.bot:
+            await interaction.response.send_message("DIOS esquivó el slap. 🤖", allowed_mentions=discord.AllowedMentions.none()); return
+        await interaction.response.send_message(
+            f"👋 *{discord.utils.escape_markdown(interaction.user.display_name)} le da un slap amistoso y totalmente ficticio a {discord.utils.escape_markdown(miembro.display_name)}.*",
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    @bot.tree.command(name="limpiar", description="Elimina mensajes recientes del canal actual (staff)")
+    @app_commands.guild_only()
+    async def limpiar(interaction: discord.Interaction, cantidad: app_commands.Range[int, 1, 100]):
+        if not await staff_gate(interaction): return
+        if not (interaction.user.guild_permissions.administrator or interaction.user.guild_permissions.manage_messages):
+            await interaction.response.send_message("Necesitás Administrar mensajes.", ephemeral=True); return
+        bot_member = interaction.guild.me
+        if bot_member is None or not bot_member.guild_permissions.manage_messages:
+            await interaction.response.send_message("DIOS necesita Administrar mensajes.", ephemeral=True); return
+        if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
+            await interaction.response.send_message("Este comando solo funciona en canales de texto o hilos.", ephemeral=True); return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            deleted = await interaction.channel.purge(limit=cantidad, reason=f"Limpieza solicitada por {interaction.user}")
+            await write_audit(interaction.guild, "Mensajes eliminados", interaction.user.mention, interaction.channel.mention, f"Cantidad: {len(deleted)}")
+            await interaction.followup.send(f"🧹 Se eliminaron **{len(deleted)} mensajes**.", ephemeral=True)
+        except discord.Forbidden:
+            await interaction.followup.send("DIOS no tiene permiso para administrar mensajes en este canal.", ephemeral=True)
+        except discord.HTTPException as exc:
+            await interaction.followup.send(f"No se pudo limpiar el canal: `{type(exc).__name__}`.", ephemeral=True)
 
     @bot.tree.command(name="historial", description="Consulta el historial de sanciones de un integrante")
     @app_commands.guild_only()
@@ -950,6 +1242,12 @@ async def register_listeners(bot: discord.Client) -> None:
         if changes: await write_audit(after.guild, "Canal modificado", "Discord / administrador", after.name, "; ".join(changes))
 
     async def on_guild_channel_create(channel: discord.abc.GuildChannel):
+        muted_role = discord.utils.get(channel.guild.roles, name=MUTED_ROLE_NAME)
+        if muted_role and (isinstance(channel, discord.CategoryChannel) or not getattr(channel, "permissions_synced", False)):
+            try:
+                await channel.set_permissions(muted_role, overwrite=_muted_overwrite(), reason="DIOS: mantener silencio permanente en canales nuevos")
+            except discord.HTTPException as exc:
+                print(f"DIOS moderation: no se pudo aplicar Muted al canal nuevo {channel.id}: {type(exc).__name__}")
         await write_audit(channel.guild, "Canal creado", "Discord / administrador", channel.name, f"Tipo: {type(channel).__name__}")
 
     async def on_guild_channel_delete(channel: discord.abc.GuildChannel):
