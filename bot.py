@@ -2,11 +2,11 @@ import os
 import asyncio
 import discord
 from discord import app_commands
-from storage import init_db
+from storage import init_db, fetchone
 from dios_features import register_commands, register_listeners
 from dios_v2 import register_v2_commands
 from ai_core import register_ai_commands
-from divine_system import init_divine_db, register_divine_commands, publish_divine_release_announcement
+from divine_system import init_divine_db, register_divine_commands, publish_divine_release_announcement, ensure_profile, _refresh_ranking_board
 
 # ============================================================
 # THE VBK RENAISSANCE | ULTIMATE PLAYGROUNDS
@@ -717,10 +717,31 @@ async def on_ready():
 
 @bot.event
 async def on_member_join(member: discord.Member):
+    # Crea una ficha inicial sin puntos; los países se incorporarán en una fase posterior.
+    await ensure_profile(member.guild.id, member.id)
+    await _refresh_ranking_board(member.guild.id)
     channel = find_channel(member.guild, "welcome")
     if channel:
         title, body = CHANNEL_CONTENT["welcome"]
-        await channel.send(embed=make_embed(title, body.format(mention=member.mention), LILAC, "welcome_auto"))
+        welcome_embed = make_embed(title, body.format(mention=member.mention), LILAC, "welcome_auto")
+        leader = await fetchone(
+            "SELECT user_id,rank_points FROM divine_profiles WHERE guild_id=? AND rank_points>0 "
+            "ORDER BY rank_points DESC,wins DESC,user_id ASC LIMIT 1",
+            (member.guild.id,),
+        )
+        if leader:
+            welcome_embed.add_field(
+                name="👑 TOP 1 GLOBAL ACTUAL",
+                value=f"{member.guild.get_member(int(leader['user_id'])).mention if member.guild.get_member(int(leader['user_id'])) else f'<@{int(leader["user_id"])}>'} · **{int(leader['rank_points']):,} puntos**",
+                inline=False,
+            )
+        else:
+            welcome_embed.add_field(
+                name="👑 TOP 1 GLOBAL",
+                value="El primer puesto todavía está disponible. Tu historia puede empezar acá.",
+                inline=False,
+            )
+        await channel.send(embed=welcome_embed)
 
 @bot.event
 async def on_member_remove(member: discord.Member):

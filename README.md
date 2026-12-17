@@ -68,7 +68,7 @@ No es obligatorio asignarle Administrador si configurás los permisos concretos 
 - `/panel_divino`: panel personal con botones.
 - `/perfil_divino [miembro]`: perfil, nivel, XP, estadísticas e insignias.
 - `/misiones_divinas`: progreso de misiones del día.
-- `/ranking_divino`: clasificación por XP.
+- `/ranking_divino`: clasificación competitiva por puntos.
 - `/recompensar_vbk miembro cantidad motivo`: recompensa manual de 1 a 250 XP para staff con Administrar servidor.
 - `/publicar_reclutamiento_vbk enlace`: publica un panel y configura el enlace oficial.
 - `/divine_estado`: métricas del módulo para el staff administrativo.
@@ -107,3 +107,21 @@ python -m py_compile bot.py divine_system.py dios_features.py dios_v2.py ai_core
 ```
 
 El chequeo de sintaxis no sustituye una prueba conectada a Discord y Railway. La validación final de permisos, intents, API Groq y persistencia se realiza en el despliegue real.
+
+
+## Centro de rankings competitivo (v4.3)
+
+Después del despliegue, un administrador ejecuta `/crear_ranking_general`. DIOS crea o recupera la categoría `🏆・VBK RANKINGS` con cuatro canales: `🏆・ranking-general`, `📜・reglas-ranking`, `⚔️・registro-competitivo` y `📢・novedades-ranking`. Publica los paneles, prepara el rol `👑┃Top 1` y deja la categoría lista para futuros rankings nacionales. El comando es idempotente y no duplica canales al repetirse.
+
+El puntaje competitivo se almacena por separado del XP de actividad y niveles. La clasificación se actualiza al cambiar los puntos y el rol Top 1 se traslada al nuevo líder. Los tableros por país quedan para una actualización posterior.
+
+
+## Centro competitivo VBK (4.3)
+
+- `/crear_ranking_general` crea/recupera la categoría y sus cuatro canales base (ranking general, reglas, registro competitivo y novedades), además del rol automático `👑┃Top 1`.
+- `/actualizar_rank miembro operacion cantidad motivo` permite al staff sumar/restar puntos competitivos.
+- `/registrar_duelo ganador perdedor resultado observacion` aplica +100/−50 en un duelo limpio y −100/+100 en un caso de hacks comprobados.
+- `/mi_posicion` y `/historial_rank` muestran la posición y el historial.
+- Hacks y runeo están prohibidos. Los puntos competitivos están separados del XP normal de actividad y misiones.
+
+Tras el despliegue, ejecutá `/crear_ranking_general`. Podés volver a ejecutarlo si necesitás reparar o actualizar los paneles: no duplica los canales existentes. Conservá el volumen persistente `/app/data` y `dios.sqlite3`. Consultá `docs/RANKING_SYSTEM.md` para las reglas completas.

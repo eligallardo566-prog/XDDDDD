@@ -33,3 +33,31 @@
 - Mensajes diferenciados cuando se agota temporalmente la cuota TPM.
 - Menos tokens por petición: 8 mensajes de memoria como máximo, contexto resumido, 3 resultados web, extractos más cortos, 4 llamadas de herramientas y 650 tokens de salida por defecto.
 - No se elimina ni reinicia ninguna tabla existente.
+
+
+## 4.2 — Global competitive ranking
+- Added a persistent all-country ranking channel and automatic message refresh.
+- Added staff commands for manual point adjustments and match result recording.
+- Added independent competitive points, movement history and audit logging.
+- Added dynamic Top 1 role assignment and personal ranking/history commands.
+- Preserved existing progression XP and migrated the database additively.
+
+
+## 4.2 — Global competitive ranking
+
+- Ranking general de todos los países con publicación que se actualiza automáticamente.
+- Puntos competitivos independientes del XP de mensajes, misiones y niveles.
+- Ajustes manuales y resultados de duelos registrados con auditoría e historial.
+- Rol Top 1 dinámico y presentación del líder en el mensaje de bienvenida.
+- Reglas configuradas: duelo limpio +100/−50; hacks comprobados −100/+100; hacks y runeo prohibidos.
+- Rankings por país reservados para una fase posterior.
+
+
+## 4.3 — Ranking hub structure
+- `/crear_ranking_general` now creates or repairs the dedicated `🏆・VBK RANKINGS` category.
+- Added global ranking, rules, competitive log and announcements channels.
+- Existing global ranking channel is moved into the category instead of being duplicated.
+- Rules and announcement embeds are persistent and edited on reruns.
+- Match results and manual point adjustments are published to the competitive log.
+- Added additive `divine_ranking_hub` metadata table; existing SQLite records remain untouched.
+- Prepared the category for future country-specific ranking channels without creating those boards yet.

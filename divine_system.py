@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 import time
+import asyncio
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Optional
@@ -22,6 +23,16 @@ LILAC = 0xC7A4E8
 GOLD = 0xE8C879
 DARK = 0x21182B
 _XP_READY_AT: dict[tuple[int, int], float] = {}
+_XP_LOCKS: dict[tuple[int, int], asyncio.Lock] = {}
+_RANKING_BOT: discord.Client | None = None
+TOP_ONE_ROLE_NAME = "👑┃Top 1"
+RANKING_CATEGORY_NAME = "🏆・VBK RANKINGS"
+RANKING_CHANNELS = {
+    "global": ("🏆・ranking-general", "VBK_DIVINE_RANKING:GLOBAL", "Clasificación global de todos los países."),
+    "rules": ("📜・reglas-ranking", "VBK_DIVINE_RANKING:RULES", "Reglamento oficial del sistema competitivo."),
+    "log": ("⚔️・registro-competitivo", "VBK_DIVINE_RANKING:LOG", "Registro público de duelos y ajustes de puntos."),
+    "news": ("📢・novedades-ranking", "VBK_DIVINE_RANKING:NEWS", "Avisos y novedades del ranking VBK."),
+}
 ASSET_DIR = Path(__file__).resolve().parent / "assets"
 
 MISSION_DEFINITIONS = {
@@ -65,7 +76,8 @@ async def init_divine_db() -> None:
     statements = [
         """CREATE TABLE IF NOT EXISTS divine_profiles (
             guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
-            xp INTEGER NOT NULL DEFAULT 0, level INTEGER NOT NULL DEFAULT 1,
+            xp INTEGER NOT NULL DEFAULT 0, rank_points INTEGER NOT NULL DEFAULT 0,
+            level INTEGER NOT NULL DEFAULT 1,
             wins INTEGER NOT NULL DEFAULT 0, losses INTEGER NOT NULL DEFAULT 0,
             last_xp_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
             PRIMARY KEY(guild_id,user_id)
@@ -87,7 +99,44 @@ async def init_divine_db() -> None:
         )""",
         """CREATE TABLE IF NOT EXISTS divine_competitive_awards (
             match_id INTEGER PRIMARY KEY, guild_id INTEGER NOT NULL,
-            winner_id INTEGER NOT NULL, loser_id INTEGER NOT NULL, awarded_at TEXT NOT NULL
+            winner_id INTEGER NOT NULL, loser_id INTEGER NOT NULL,
+            hacks_detected INTEGER NOT NULL DEFAULT 0, awarded_at TEXT NOT NULL
+        )""",
+        """CREATE TABLE IF NOT EXISTS divine_xp_transactions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+            actor_id INTEGER, delta INTEGER NOT NULL,
+            xp_before INTEGER NOT NULL, xp_after INTEGER NOT NULL,
+            reason TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'system',
+            created_at TEXT NOT NULL
+        )""",
+        """CREATE INDEX IF NOT EXISTS idx_divine_xp_transactions_user
+            ON divine_xp_transactions(guild_id,user_id,id)""",
+        """CREATE TABLE IF NOT EXISTS divine_rank_transactions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+            actor_id INTEGER, delta INTEGER NOT NULL,
+            points_before INTEGER NOT NULL, points_after INTEGER NOT NULL,
+            reason TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'competitive',
+            created_at TEXT NOT NULL
+        )""",
+        """CREATE INDEX IF NOT EXISTS idx_divine_rank_transactions_user
+            ON divine_rank_transactions(guild_id,user_id,id)""",
+        """CREATE TABLE IF NOT EXISTS divine_ranking_boards (
+            guild_id INTEGER NOT NULL, scope_key TEXT NOT NULL DEFAULT 'global',
+            channel_id INTEGER NOT NULL, message_id INTEGER,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY(guild_id,scope_key)
+        )""",
+        """CREATE TABLE IF NOT EXISTS divine_ranking_hub (
+            guild_id INTEGER PRIMARY KEY,
+            category_id INTEGER NOT NULL,
+            rules_channel_id INTEGER NOT NULL,
+            rules_message_id INTEGER,
+            log_channel_id INTEGER NOT NULL,
+            news_channel_id INTEGER NOT NULL,
+            news_message_id INTEGER,
+            updated_at TEXT NOT NULL
         )""",
         """CREATE TABLE IF NOT EXISTS divine_recruitment_requests (
             guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
@@ -104,6 +153,16 @@ async def init_divine_db() -> None:
     for sql in statements:
         await execute(sql)
 
+    # Migración aditiva para bases DIVINE creadas antes del ranking competitivo.
+    award_columns = await fetchall("PRAGMA table_info(divine_competitive_awards)")
+    award_column_names = {str(row.get("name", "")) for row in award_columns}
+    if "hacks_detected" not in award_column_names:
+        await execute("ALTER TABLE divine_competitive_awards ADD COLUMN hacks_detected INTEGER NOT NULL DEFAULT 0")
+    profile_columns = await fetchall("PRAGMA table_info(divine_profiles)")
+    profile_column_names = {str(row.get("name", "")) for row in profile_columns}
+    if "rank_points" not in profile_column_names:
+        await execute("ALTER TABLE divine_profiles ADD COLUMN rank_points INTEGER NOT NULL DEFAULT 0")
+
 
 async def ensure_profile(guild_id: int, user_id: int) -> dict:
     now = stamp()
@@ -114,22 +173,97 @@ async def ensure_profile(guild_id: int, user_id: int) -> dict:
     return await fetchone("SELECT * FROM divine_profiles WHERE guild_id=? AND user_id=?", (guild_id, user_id)) or {}
 
 
+def _xp_lock(guild_id: int, user_id: int) -> asyncio.Lock:
+    key = (guild_id, user_id)
+    lock = _XP_LOCKS.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _XP_LOCKS[key] = lock
+    return lock
+
+
+def competitive_xp_delta(hacks_detected: bool = False) -> tuple[int, int]:
+    """Return (winner_delta, loser_delta) for the VBK match rules."""
+    return (-100, 100) if hacks_detected else (100, -50)
+
+
+def clamp_rank_points(current: int, delta: int) -> int:
+    """Ranking points are never negative."""
+    return max(0, int(current) + int(delta))
+
+
+async def _apply_xp_change(
+    guild_id: int,
+    user_id: int,
+    delta: int,
+    reason: str,
+    *,
+    actor_id: int | None = None,
+    source: str = "system",
+) -> tuple[int, int, int, int]:
+    """Apply a signed XP change, clamp the balance at zero, and persist an audit row."""
+    async with _xp_lock(guild_id, user_id):
+        profile = await ensure_profile(guild_id, user_id)
+        before = max(0, int(profile.get("xp", 0)))
+        requested_delta = int(delta)
+        after = max(0, before + requested_delta)
+        applied_delta = after - before
+        level = level_for_xp(after)
+        await execute(
+            "UPDATE divine_profiles SET xp=?,level=?,updated_at=? WHERE guild_id=? AND user_id=?",
+            (after, level, stamp(), guild_id, user_id),
+        )
+        await execute(
+            "INSERT INTO divine_xp_transactions(guild_id,user_id,actor_id,delta,xp_before,xp_after,reason,source,created_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (guild_id, user_id, actor_id, applied_delta, before, after, str(reason)[:500], str(source)[:40], stamp()),
+        )
+    if applied_delta > 0:
+        await _grant_earned_badges(guild_id, user_id)
+    print(f"VBK DIVINE XP: guild={guild_id} user={user_id} {applied_delta:+d} reason={str(reason)[:80]}")
+    return before, after, level, applied_delta
+
+
 async def _award_xp(guild_id: int, user_id: int, amount: int, reason: str) -> tuple[int, int]:
     amount = max(0, min(500, int(amount)))
     if amount <= 0:
         profile = await ensure_profile(guild_id, user_id)
         return int(profile.get("xp", 0)), int(profile.get("level", 1))
-    profile = await ensure_profile(guild_id, user_id)
-    old_level = int(profile.get("level", 1))
-    new_xp = int(profile.get("xp", 0)) + amount
-    new_level = level_for_xp(new_xp)
-    await execute(
-        "UPDATE divine_profiles SET xp=?,level=?,updated_at=? WHERE guild_id=? AND user_id=?",
-        (new_xp, new_level, stamp(), guild_id, user_id),
+    _, new_xp, new_level, _ = await _apply_xp_change(
+        guild_id, user_id, amount, reason, source="system"
     )
-    await _grant_earned_badges(guild_id, user_id)
-    print(f"VBK DIVINE XP: guild={guild_id} user={user_id} +{amount} reason={reason[:80]}")
     return new_xp, new_level
+
+
+async def _apply_rank_change(
+    guild_id: int,
+    user_id: int,
+    delta: int,
+    reason: str,
+    *,
+    actor_id: int | None = None,
+    source: str = "competitive",
+    refresh: bool = True,
+) -> tuple[int, int, int]:
+    """Change competitive ranking points only; normal activity XP is separate."""
+    async with _xp_lock(guild_id, user_id):
+        profile = await ensure_profile(guild_id, user_id)
+        before = max(0, int(profile.get("rank_points", 0)))
+        after = clamp_rank_points(before, delta)
+        applied_delta = after - before
+        await execute(
+            "UPDATE divine_profiles SET rank_points=?,updated_at=? WHERE guild_id=? AND user_id=?",
+            (after, stamp(), guild_id, user_id),
+        )
+        await execute(
+            "INSERT INTO divine_rank_transactions(guild_id,user_id,actor_id,delta,points_before,points_after,reason,source,created_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (guild_id, user_id, actor_id, applied_delta, before, after, str(reason)[:500], str(source)[:40], stamp()),
+        )
+    print(f"VBK RANK: guild={guild_id} user={user_id} {applied_delta:+d} points reason={str(reason)[:80]}")
+    if refresh:
+        await _refresh_ranking_board(guild_id)
+    return before, after, applied_delta
 
 
 async def _grant_badge(guild_id: int, user_id: int, badge_key: str) -> bool:
@@ -193,68 +327,109 @@ async def _check_mission_claims(guild_id: int, user_id: int, day: str) -> None:
 
 
 async def process_member_message(message: discord.Message) -> None:
-    """Award modest, cooldown-limited XP for normal community participation."""
+    """Award +5 XP for a valid community message, at most once per 60 seconds."""
     if not message.guild or message.author.bot or not isinstance(message.author, discord.Member):
         return
     content = message.content.strip()
     if not content or len(content) < 2:
         return
-    key = (message.guild.id, message.author.id)
+
+    guild_id, user_id = message.guild.id, message.author.id
+    key = (guild_id, user_id)
     monotonic_now = time.monotonic()
-    ready_at = _XP_READY_AT.get(key, 0.0)
-    if monotonic_now < ready_at:
+    if monotonic_now < _XP_READY_AT.get(key, 0.0):
         return
 
-    profile = await ensure_profile(message.guild.id, message.author.id)
-    last = profile.get("last_xp_at")
-    if last:
-        try:
-            previous = datetime.fromisoformat(str(last).replace("Z", "+00:00"))
-            elapsed = (utcnow() - previous).total_seconds()
-            if elapsed < 60:
-                _XP_READY_AT[key] = monotonic_now + (60 - max(0.0, elapsed))
-                return
-        except ValueError:
-            pass
+    awarded = False
+    async with _xp_lock(guild_id, user_id):
+        profile = await ensure_profile(guild_id, user_id)
+        last = profile.get("last_xp_at")
+        if last:
+            try:
+                previous = datetime.fromisoformat(str(last).replace("Z", "+00:00"))
+                elapsed = (utcnow() - previous).total_seconds()
+                if elapsed < 60:
+                    _XP_READY_AT[key] = monotonic_now + (60 - max(0.0, elapsed))
+                    return
+            except ValueError:
+                pass
 
-    now = stamp()
-    cutoff = (utcnow() - timedelta(seconds=60)).isoformat(timespec="seconds")
-    # Conditional update prevents duplicate rewards if two message handlers race.
-    updated = await execute(
-        "UPDATE divine_profiles SET xp=xp+5,last_xp_at=?,updated_at=? "
-        "WHERE guild_id=? AND user_id=? AND (last_xp_at IS NULL OR last_xp_at <= ?)",
-        (now, now, message.guild.id, message.author.id, cutoff),
-    )
-    if not updated:
+        now = stamp()
+        cutoff = (utcnow() - timedelta(seconds=60)).isoformat(timespec="seconds")
+        before = int(profile.get("xp", 0))
+        updated = await execute(
+            "UPDATE divine_profiles SET xp=xp+5,last_xp_at=?,updated_at=? "
+            "WHERE guild_id=? AND user_id=? AND (last_xp_at IS NULL OR last_xp_at <= ?)",
+            (now, now, guild_id, user_id, cutoff),
+        )
+        if not updated:
+            _XP_READY_AT[key] = monotonic_now + 60
+            return
+        after = before + 5
+        await execute(
+            "UPDATE divine_profiles SET level=? WHERE guild_id=? AND user_id=?",
+            (level_for_xp(after), guild_id, user_id),
+        )
+        await execute(
+            "INSERT INTO divine_xp_transactions(guild_id,user_id,actor_id,delta,xp_before,xp_after,reason,source,created_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (guild_id, user_id, None, 5, before, after, "Participación válida en el chat", "actividad", now),
+        )
         _XP_READY_AT[key] = monotonic_now + 60
-        return
-    _XP_READY_AT[key] = monotonic_now + 60
-    row = await fetchone("SELECT xp FROM divine_profiles WHERE guild_id=? AND user_id=?", (message.guild.id, message.author.id)) or {}
-    xp = int(row.get("xp", 0))
-    await execute("UPDATE divine_profiles SET level=? WHERE guild_id=? AND user_id=?", (level_for_xp(xp), message.guild.id, message.author.id))
-    await _update_daily(message.guild.id, message.author.id, "message_ticks")
-    await _grant_earned_badges(message.guild.id, message.author.id)
+        awarded = True
+
+    if awarded:
+        await _update_daily(guild_id, user_id, "message_ticks")
+        await _grant_earned_badges(guild_id, user_id)
 
 
-async def record_competitive_result(guild_id: int, match_id: int, player1_id: int,
-                                    player2_id: int, winner_id: int) -> bool:
+async def record_competitive_result(
+    guild_id: int,
+    match_id: int,
+    player1_id: int,
+    player2_id: int,
+    winner_id: int,
+    *,
+    hacks_detected: bool = False,
+    actor_id: int | None = None,
+    reason: str = "Resultado registrado por el staff",
+) -> bool:
     if winner_id not in {player1_id, player2_id} or player1_id == player2_id:
         return False
     loser_id = player2_id if winner_id == player1_id else player1_id
     inserted = await execute(
-        "INSERT OR IGNORE INTO divine_competitive_awards(match_id,guild_id,winner_id,loser_id,awarded_at) VALUES(?,?,?,?,?)",
-        (match_id, guild_id, winner_id, loser_id, stamp()),
+        "INSERT OR IGNORE INTO divine_competitive_awards(match_id,guild_id,winner_id,loser_id,hacks_detected,awarded_at) "
+        "VALUES(?,?,?,?,?,?)",
+        (match_id, guild_id, winner_id, loser_id, int(hacks_detected), stamp()),
     )
     if not inserted:
         return False
+
     await ensure_profile(guild_id, winner_id)
     await ensure_profile(guild_id, loser_id)
     await execute("UPDATE divine_profiles SET wins=wins+1,updated_at=? WHERE guild_id=? AND user_id=?", (stamp(), guild_id, winner_id))
     await execute("UPDATE divine_profiles SET losses=losses+1,updated_at=? WHERE guild_id=? AND user_id=?", (stamp(), guild_id, loser_id))
-    await _award_xp(guild_id, winner_id, 35, f"victoria en enfrentamiento #{match_id}")
-    await _award_xp(guild_id, loser_id, 15, f"participación en enfrentamiento #{match_id}")
+
+    winner_delta, loser_delta = competitive_xp_delta(hacks_detected)
+    label = "Hacks detectados" if hacks_detected else "Duelo limpio"
+    await _apply_rank_change(
+        guild_id, winner_id, winner_delta,
+        f"{label} · ganador del duelo #{match_id} · {reason}",
+        actor_id=actor_id, source="duelo", refresh=False,
+    )
+    await _apply_rank_change(
+        guild_id, loser_id, loser_delta,
+        f"{label} · perdedor del duelo #{match_id} · {reason}",
+        actor_id=actor_id, source="duelo", refresh=False,
+    )
+    # Conserva las recompensas históricas de progreso DIVINE en duelos limpios.
+    # Estas recompensas alimentan niveles/insignias, nunca rank_points.
+    if not hacks_detected:
+        await _award_xp(guild_id, winner_id, 35, f"recompensa de enfrentamiento limpio #{match_id}")
+        await _award_xp(guild_id, loser_id, 15, f"participación en enfrentamiento limpio #{match_id}")
     await _update_daily(guild_id, winner_id, "combat_ticks")
     await _update_daily(guild_id, loser_id, "combat_ticks")
+    await _refresh_ranking_board(guild_id)
     return True
 
 
@@ -287,7 +462,8 @@ def make_profile_embed(member: discord.Member, profile: dict) -> discord.Embed:
     embed = discord.Embed(
         title=f"👑 PERFIL DIVINO · {discord.utils.escape_markdown(member.display_name)}",
         description=(f"**Rango:** {discord.utils.escape_markdown(rank)}\n"
-                     f"**Nivel:** {level} · **XP:** {xp:,} / {next_xp:,}\n"
+                     f"**Nivel:** {level} · **XP de progreso:** {xp:,} / {next_xp:,}\n"
+                     f"**Puntos competitivos:** {int(profile.get('rank_points', 0)):,}\n"
                      f"**Progreso:** {min(100, int((xp - (next_xp - level*100)) / max(1, level*100) * 100))}% hacia el próximo nivel"),
         colour=GOLD,
     )
@@ -316,15 +492,307 @@ async def make_missions_embed(guild_id: int, user_id: int) -> discord.Embed:
     return embed
 
 
-async def make_ranking_embed(guild_id: int) -> discord.Embed:
+async def make_ranking_embed(guild_id: int, limit: int = 25) -> discord.Embed:
     rows = await fetchall(
-        "SELECT user_id,xp,level,wins,losses FROM divine_profiles WHERE guild_id=? ORDER BY xp DESC, wins DESC, user_id ASC LIMIT 10",
+        "SELECT user_id,rank_points,level,wins,losses FROM divine_profiles "
+        "WHERE guild_id=? AND rank_points>0 ORDER BY rank_points DESC,wins DESC,user_id ASC LIMIT ?",
+        (guild_id, max(1, min(25, int(limit)))),
+    )
+    total_row = await fetchone(
+        "SELECT COUNT(*) AS total FROM divine_profiles WHERE guild_id=? AND rank_points>0",
+        (guild_id,),
+    ) or {}
+    total_participants = int(total_row.get("total", 0))
+    medals = {1: "🥇", 2: "🥈", 3: "🥉"}
+    lines = []
+    for index, row in enumerate(rows, 1):
+        medal = medals.get(index, f"`#{index:02d}`")
+        lines.append(
+            f"{medal} <@{row['user_id']}>  ·  **{int(row['rank_points']):,} PTS**  ·  Nivel {row['level']}  ·  "
+            f"🏆 {row['wins']} / ❌ {row['losses']}"
+        )
+    embed = discord.Embed(
+        title="🏆 RANKING GLOBAL · THE VBK RENAISSANCE",
+        description=("**Todos los países · Clasificación general**\n"
+                     "Los puestos se ordenan automáticamente según los puntos competitivos.\n\n"
+                     + ("\n".join(lines) if lines else "Todavía no hay puntos registrados. ¡El ranking está esperando a sus primeros competidores!")),
+        colour=GOLD,
+        timestamp=utcnow(),
+    )
+    embed.add_field(name="📊 Participantes clasificados", value=f"**{total_participants}**", inline=True)
+    embed.add_field(
+        name="⚔️ Reglas competitivas",
+        value=("Duelo limpio: ganador **+100** · perdedor **−50**\n"
+               "Hacks comprobados: ganador **−100** · perdedor **+100**\n"
+               "🚫 Hacks y runeo prohibidos"),
+        inline=False,
+    )
+    embed.set_footer(text="VBK DIVINE SYSTEM · Actualización automática · Fuerza · Lealtad · Victoria")
+    return embed
+
+
+async def _get_or_create_top_one_role(guild: discord.Guild) -> discord.Role:
+    role = discord.utils.get(guild.roles, name=TOP_ONE_ROLE_NAME)
+    if role is None:
+        role = await guild.create_role(
+            name=TOP_ONE_ROLE_NAME,
+            colour=discord.Colour(GOLD),
+            hoist=True,
+            mentionable=False,
+            reason="VBK DIVINE SYSTEM: rol automático del primer puesto global",
+        )
+    return role
+
+
+async def _setting_value(guild_id: int, key: str) -> str | None:
+    row = await fetchone("SELECT value FROM settings WHERE guild_id=? AND key=?", (guild_id, key))
+    return str(row["value"]) if row and row.get("value") is not None else None
+
+
+async def _set_setting(guild_id: int, key: str, value: str) -> None:
+    await execute(
+        "INSERT INTO settings(guild_id,key,value) VALUES(?,?,?) "
+        "ON CONFLICT(guild_id,key) DO UPDATE SET value=excluded.value",
+        (guild_id, key, str(value)),
+    )
+
+
+def make_ranking_rules_embed() -> discord.Embed:
+    embed = discord.Embed(
+        title="📜 REGLAMENTO OFICIAL · VBK COMPETITIVE",
+        description=(
+            "Este reglamento se aplica al **ranking global de THE VBK RENAISSANCE**. "
+            "La clasificación incluye a los integrantes de todos los países y se ordena por puntos competitivos."
+        ),
+        colour=LILAC,
+    )
+    embed.add_field(
+        name="⚔️ Puntuación por duelo",
+        value=(
+            "**Duelo limpio**\n🥇 Ganador: **+100 PTS**\n" 
+            "🥈 Perdedor: **−50 PTS**\n\n"
+            "**Hacks comprobados**\n🚫 Ganador: **−100 PTS**\n"
+            "🛡️ Perdedor: **+100 PTS**"
+        ),
+        inline=False,
+    )
+    embed.add_field(
+        name="🚫 Conductas prohibidas",
+        value=(
+            "• Está prohibido usar hacks o ventajas no permitidas.\n"
+            "• Está prohibido runear o arreglar resultados para alterar la clasificación.\n"
+            "• Los resultados deben corresponder a enfrentamientos reales."
+        ),
+        inline=False,
+    )
+    embed.add_field(
+        name="🛡️ Validación y transparencia",
+        value=(
+            "• Solo el staff autorizado puede validar duelos y modificar puntos.\n"
+            "• Cada duelo se registra una sola vez.\n"
+            "• Los ajustes manuales requieren un motivo y quedan guardados en el historial.\n"
+            "• El saldo competitivo nunca puede quedar por debajo de **0 PTS**.\n"
+            "• El ranking se actualiza automáticamente y el rol **👑┃Top 1** sigue al primer puesto."
+        ),
+        inline=False,
+    )
+    embed.add_field(
+        name="📊 Puntos competitivos y XP",
+        value=(
+            "Los PTS del ranking son independientes del XP de mensajes, niveles y misiones. "
+            "La actividad de Discord no modifica la clasificación competitiva."
+        ),
+        inline=False,
+    )
+    embed.add_field(
+        name="⚖️ Casos de runeo",
+        value=(
+            "El runeo está prohibido y debe ser revisado por el staff. "
+            "Como el clan todavía no definió una sanción numérica específica, DIOS no aplica una penalización automática fija: "
+            "el staff debe documentar el caso y resolver el ajuste correspondiente."
+        ),
+        inline=False,
+    )
+    embed.set_footer(text="Fuerza · Lealtad · Victoria | VBK DIVINE SYSTEM")
+    return embed
+
+
+async def _ensure_ranking_text_channel(
+    guild: discord.Guild,
+    category: discord.CategoryChannel,
+    key: str,
+    *,
+    preferred_channel_id: int | None = None,
+) -> discord.TextChannel:
+    name, marker, description = RANKING_CHANNELS[key]
+    channel = guild.get_channel(preferred_channel_id) if preferred_channel_id else None
+    if not isinstance(channel, discord.TextChannel):
+        channel = next(
+            (item for item in guild.text_channels if item.topic and marker in item.topic),
+            None,
+        )
+
+    topic = f"{marker} · {description} · Gestionado por DIOS"
+    if channel is None:
+        return await guild.create_text_channel(
+            name,
+            category=category,
+            overwrites=category.overwrites,
+            topic=topic,
+            reason=f"VBK DIVINE SYSTEM: configurar canal {key} del ranking",
+        )
+
+    changes = {}
+    if channel.category_id != category.id:
+        changes["category"] = category
+        changes["sync_permissions"] = True
+    elif not channel.permissions_synced:
+        changes["sync_permissions"] = True
+    if not channel.topic or marker not in channel.topic:
+        changes["topic"] = topic
+    if channel.name != name:
+        changes["name"] = name
+    if changes:
+        await channel.edit(
+            **changes,
+            reason=f"VBK DIVINE SYSTEM: organizar canal {key} dentro de la categoría de rankings",
+        )
+    return channel
+
+
+async def _ensure_hub_post(
+    channel: discord.TextChannel,
+    embed: discord.Embed,
+    message_id: int | None,
+) -> discord.Message:
+    message = None
+    if message_id:
+        try:
+            message = await channel.fetch_message(int(message_id))
+        except discord.HTTPException:
+            message = None
+    if message:
+        await message.edit(embed=embed, content=None, allowed_mentions=discord.AllowedMentions.none())
+        return message
+    return await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+
+
+async def _post_ranking_event(guild_id: int, embed: discord.Embed) -> None:
+    hub = await fetchone(
+        "SELECT log_channel_id FROM divine_ranking_hub WHERE guild_id=?",
         (guild_id,),
     )
-    lines = [f"**{index}.** <@{row['user_id']}> · Nivel **{row['level']}** · **{row['xp']:,} XP** · 🏆 {row['wins']}" for index, row in enumerate(rows, 1)]
-    embed = discord.Embed(title="🏆 VBK DIVINE RANKING", description="\n".join(lines) or "Todavía no hay posiciones registradas.", colour=GOLD)
-    embed.set_footer(text="La clasificación se calcula con actividad y resultados registrados.")
-    return embed
+    if not hub or not _RANKING_BOT or not _RANKING_BOT.is_ready():
+        return
+    channel = _RANKING_BOT.get_channel(int(hub["log_channel_id"]))
+    if channel is None:
+        try:
+            channel = await _RANKING_BOT.fetch_channel(int(hub["log_channel_id"]))
+        except discord.HTTPException:
+            return
+    if isinstance(channel, discord.TextChannel):
+        try:
+            await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException as exc:
+            print(f"VBK ranking: no se pudo publicar el registro: {type(exc).__name__}")
+
+
+async def _sync_top_one_role(guild: discord.Guild, *, create_role: bool = False) -> None:
+    role = discord.utils.get(guild.roles, name=TOP_ONE_ROLE_NAME)
+    if role is None and create_role:
+        try:
+            role = await _get_or_create_top_one_role(guild)
+        except discord.HTTPException as exc:
+            print(f"VBK ranking: no se pudo crear el rol Top 1: {type(exc).__name__}")
+            return
+    if role is None:
+        return
+
+    rows = await fetchall(
+        "SELECT user_id FROM divine_profiles WHERE guild_id=? AND rank_points>0 "
+        "ORDER BY rank_points DESC,wins DESC,user_id ASC LIMIT 1",
+        (guild.id,),
+    )
+    new_user_id = int(rows[0]["user_id"]) if rows else None
+    old_value = await _setting_value(guild.id, "divine_top_one_user")
+    old_user_id = int(old_value) if old_value and old_value.isdigit() else None
+
+    if old_user_id and old_user_id != new_user_id:
+        old_member = guild.get_member(old_user_id)
+        if old_member is None:
+            try:
+                old_member = await guild.fetch_member(old_user_id)
+            except discord.HTTPException:
+                old_member = None
+        if old_member and role in old_member.roles:
+            try:
+                await old_member.remove_roles(role, reason="VBK DIVINE SYSTEM: cambio del primer puesto")
+            except discord.HTTPException as exc:
+                print(f"VBK ranking: no se pudo retirar Top 1: {type(exc).__name__}")
+
+    if new_user_id:
+        member = guild.get_member(new_user_id)
+        if member is None:
+            try:
+                member = await guild.fetch_member(new_user_id)
+            except discord.HTTPException:
+                member = None
+        if member and role not in member.roles:
+            try:
+                await member.add_roles(role, reason="VBK DIVINE SYSTEM: primer puesto global")
+            except discord.HTTPException as exc:
+                print(f"VBK ranking: no se pudo asignar Top 1: {type(exc).__name__}")
+        await _set_setting(guild.id, "divine_top_one_user", str(new_user_id))
+    else:
+        await _set_setting(guild.id, "divine_top_one_user", "")
+
+
+async def _refresh_ranking_board(guild_id: int) -> None:
+    """Edit the one persistent global ranking post whenever competitive points change."""
+    client = _RANKING_BOT
+    if client is None or not client.is_ready():
+        return
+    guild = client.get_guild(guild_id)
+    if guild is None:
+        return
+
+    config = await fetchone(
+        "SELECT channel_id,message_id FROM divine_ranking_boards WHERE guild_id=? AND scope_key='global'",
+        (guild_id,),
+    )
+    if config:
+        channel = guild.get_channel(int(config["channel_id"]))
+        if channel is None:
+            try:
+                channel = await client.fetch_channel(int(config["channel_id"]))
+            except discord.HTTPException:
+                channel = None
+        if isinstance(channel, discord.TextChannel):
+            embed = await make_ranking_embed(guild_id)
+            message = None
+            message_id = config.get("message_id")
+            if message_id:
+                try:
+                    message = await channel.fetch_message(int(message_id))
+                except discord.NotFound:
+                    message = None
+                except discord.HTTPException as exc:
+                    print(f"VBK ranking: error al buscar publicación: {type(exc).__name__}")
+            try:
+                if message:
+                    await message.edit(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+                else:
+                    message = await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+                await execute(
+                    "UPDATE divine_ranking_boards SET message_id=?,updated_at=? WHERE guild_id=? AND scope_key='global'",
+                    (message.id, stamp(), guild_id),
+                )
+            except discord.HTTPException as exc:
+                print(f"VBK ranking: no se pudo actualizar el canal: {type(exc).__name__}")
+
+    # Si ya existe el rol Top 1, el liderazgo se sincroniza aunque no haya canal configurado.
+    await _sync_top_one_role(guild)
+
 
 
 def _staff_can_manage(member: discord.Member, guild: discord.Guild) -> bool:
@@ -416,7 +884,7 @@ async def publish_divine_release_announcement(bot: discord.Client, force: bool =
     guild = bot.get_guild(GUILD_ID)
     if guild is None:
         return False, "Servidor VBK todavía no disponible."
-    key = "release_vbk_divine_system_4_0_published"
+    key = "release_vbk_divine_system_4_3_published"
     if force:
         await execute(
             "INSERT INTO settings(guild_id,key,value) VALUES(?,?, '') ON CONFLICT(guild_id,key) DO UPDATE SET value=''",
@@ -435,12 +903,15 @@ async def publish_divine_release_announcement(bot: discord.Client, force: bool =
     if not permissions or not (permissions.view_channel and permissions.send_messages and permissions.embed_links):
         return False, "DIOS no tiene permisos para publicar el comunicado en announcements."
     embed = discord.Embed(
-        title="👑 VBK DIVINE SYSTEM 4.0 · FOUNDATION",
+        title="👑 VBK DIVINE SYSTEM 4.3 · RANKING HUB",
         description=(
-            "**THE VBK RENAISSANCE presenta su nuevo ecosistema digital.**\n\n"
-            "DIOS continúa como inteligencia central y ahora suma una primera capa de progresión: perfiles DIVINE, XP, niveles, insignias, misiones diarias, ranking y recompensas por resultados competitivos registrados.\n\n"
-            "También se incorpora un sistema de reclutamiento voluntario con presentación oficial y consulta voluntaria de presentación y acceso al enlace oficial.\n\n"
-            "Los comandos originales, los hilos privados y la memoria individual de DIOS se conservan.\n\n"
+            "**THE VBK RENAISSANCE presenta el ranking competitivo global.**\n\n"
+            "DIOS mantiene los perfiles DIVINE y el progreso existente, y organiza la competencia en la categoría 🏆・VBK RANKINGS con canales separados para el ranking general, las reglas, los resultados y las novedades.\n\n"
+            "**Duelo limpio:** ganador +100 puntos y perdedor −50.\n"
+            "**Hacks comprobados:** ganador −100 puntos y perdedor +100.\n"
+            "El runeo y los hacks están prohibidos. Los casos deben ser revisados y registrados por el staff.\n\n"
+            "El rol 👑┃Top 1 sigue automáticamente al primer puesto y la publicación del ranking se actualiza cuando cambian los puntos.\n\n"
+            "Los rankings por país podrán incorporarse en una fase posterior dentro de la misma categoría; por ahora, todos los países compiten en una sola tabla global.\n\n"
             "**Fuerza · Lealtad · Victoria**"
         ),
         colour=GOLD,
@@ -458,12 +929,14 @@ async def publish_divine_release_announcement(bot: discord.Client, force: bool =
     )
     await execute(
         "INSERT INTO audit_records(guild_id,action,actor,target,details,created_at) VALUES(?,?,?,?,?,?)",
-        (guild.id, "Lanzamiento VBK DIVINE SYSTEM 4.0", "DIOS", channel.name, "Comunicado de lanzamiento publicado una sola vez.", stamp()),
+        (guild.id, "Lanzamiento VBK DIVINE SYSTEM 4.3", "DIOS", channel.name, "Comunicado del centro de rankings competitivo publicado una sola vez.", stamp()),
     )
     return True, f"Comunicado DIVINE publicado en #{channel.name}."
 
 
 async def register_divine_commands(bot: discord.Client) -> None:
+    global _RANKING_BOT
+    _RANKING_BOT = bot
     bot.add_view(DivineHomeView())
     bot.add_view(RecruitmentOptInView())
 
@@ -513,13 +986,310 @@ async def register_divine_commands(bot: discord.Client) -> None:
             return
         await interaction.response.send_message(embed=await make_missions_embed(interaction.guild.id, interaction.user.id), ephemeral=True)
 
-    @bot.tree.command(name="ranking_divino", description="Muestra el ranking de experiencia de VBK")
+    @bot.tree.command(name="ranking_divino", description="Muestra el ranking competitivo global de VBK")
     @app_commands.guild_only()
     async def ranking_divino(interaction: discord.Interaction):
         if not interaction.guild:
             await interaction.response.send_message("Usá este comando dentro de VBK.", ephemeral=True)
             return
         await interaction.response.send_message(embed=await make_ranking_embed(interaction.guild.id))
+
+    @bot.tree.command(name="crear_ranking_general", description="Crea la categoría y todos los canales del ranking VBK")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(manage_guild=True)
+    async def crear_ranking_general(interaction: discord.Interaction):
+        guild = interaction.guild
+        if not guild or not isinstance(interaction.user, discord.Member) or not _staff_can_manage(interaction.user, guild):
+            await interaction.response.send_message("Comando reservado al staff con permiso Administrar servidor.", ephemeral=True)
+            return
+        bot_member = guild.me
+        if bot_member is None or not (
+            bot_member.guild_permissions.manage_channels
+            and bot_member.guild_permissions.manage_roles
+            and bot_member.guild_permissions.send_messages
+            and bot_member.guild_permissions.embed_links
+            and bot_member.guild_permissions.read_message_history
+        ):
+            await interaction.response.send_message(
+                "DIOS necesita **Administrar canales**, **Administrar roles**, **Enviar mensajes**, "
+                "**Insertar enlaces** y **Ver historial de mensajes** para configurar toda la categoría.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+
+        hub = await fetchone("SELECT * FROM divine_ranking_hub WHERE guild_id=?", (guild.id,))
+        category = guild.get_channel(int(hub["category_id"])) if hub else None
+        if not isinstance(category, discord.CategoryChannel):
+            category = discord.utils.get(guild.categories, name=RANKING_CATEGORY_NAME)
+
+        overwrites = {
+            guild.default_role: discord.PermissionOverwrite(
+                view_channel=True, send_messages=False, add_reactions=False,
+            ),
+            bot_member: discord.PermissionOverwrite(
+                view_channel=True, send_messages=True, embed_links=True,
+                manage_messages=True, read_message_history=True,
+            ),
+        }
+        if category is None:
+            category = await guild.create_category(
+                RANKING_CATEGORY_NAME,
+                overwrites=overwrites,
+                reason="VBK DIVINE SYSTEM: categoría central de rankings",
+            )
+        else:
+            if category.name != RANKING_CATEGORY_NAME:
+                await category.edit(name=RANKING_CATEGORY_NAME, reason="VBK DIVINE SYSTEM: normalizar categoría de rankings")
+            await category.edit(overwrites=overwrites, reason="VBK DIVINE SYSTEM: permisos de lectura para rankings")
+
+        global_config = await fetchone(
+            "SELECT channel_id,message_id FROM divine_ranking_boards WHERE guild_id=? AND scope_key='global'",
+            (guild.id,),
+        )
+        global_channel = await _ensure_ranking_text_channel(
+            guild, category, "global",
+            preferred_channel_id=int(global_config["channel_id"]) if global_config else None,
+        )
+        rules_channel = await _ensure_ranking_text_channel(guild, category, "rules")
+        log_channel = await _ensure_ranking_text_channel(guild, category, "log")
+        news_channel = await _ensure_ranking_text_channel(guild, category, "news")
+
+        await _get_or_create_top_one_role(guild)
+
+        ranking_embed = await make_ranking_embed(guild.id)
+        ranking_message = await _ensure_hub_post(
+            global_channel,
+            ranking_embed,
+            int(global_config["message_id"]) if global_config and global_config.get("message_id") else None,
+        )
+        await execute(
+            "INSERT INTO divine_ranking_boards(guild_id,scope_key,channel_id,message_id,updated_at) VALUES(?,?,?,?,?) "
+            "ON CONFLICT(guild_id,scope_key) DO UPDATE SET channel_id=excluded.channel_id,message_id=excluded.message_id,updated_at=excluded.updated_at",
+            (guild.id, "global", global_channel.id, ranking_message.id, stamp()),
+        )
+
+        rules_embed = make_ranking_rules_embed()
+        rules_message = await _ensure_hub_post(
+            rules_channel,
+            rules_embed,
+            int(hub["rules_message_id"]) if hub and hub.get("rules_message_id") else None,
+        )
+        news_embed = discord.Embed(
+            title="🏛️ CENTRO COMPETITIVO VBK",
+            description=(
+                "La categoría oficial de rankings ya está organizada. Toda la clasificación global, "
+                "el reglamento y los resultados validados se centralizan aquí.\n\n"
+                f"🏆 **Ranking general:** {global_channel.mention}\n"
+                f"📜 **Reglamento:** {rules_channel.mention}\n"
+                f"⚔️ **Registro competitivo:** {log_channel.mention}\n"
+                f"📢 **Novedades:** {news_channel.mention}\n\n"
+                "Los futuros rankings por país se incorporarán a esta misma categoría, sin mezclarse con el ranking general."
+            ),
+            colour=PURPLE,
+        )
+        news_embed.set_footer(text="THE VBK RENAISSANCE · Fuerza · Lealtad · Victoria")
+        news_message = await _ensure_hub_post(
+            news_channel,
+            news_embed,
+            int(hub["news_message_id"]) if hub and hub.get("news_message_id") else None,
+        )
+
+        await execute(
+            "INSERT INTO divine_ranking_hub(guild_id,category_id,rules_channel_id,rules_message_id,log_channel_id,news_channel_id,news_message_id,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(guild_id) DO UPDATE SET "
+            "category_id=excluded.category_id,rules_channel_id=excluded.rules_channel_id,rules_message_id=excluded.rules_message_id,"
+            "log_channel_id=excluded.log_channel_id,news_channel_id=excluded.news_channel_id,news_message_id=excluded.news_message_id,updated_at=excluded.updated_at",
+            (guild.id, category.id, rules_channel.id, rules_message.id, log_channel.id, news_channel.id, news_message.id, stamp()),
+        )
+        await _sync_top_one_role(guild)
+        await interaction.followup.send(
+            f"✅ **Centro de rankings creado y conectado.**\n"
+            f"**Categoría:** {category.name}\n"
+            f"🏆 General: {global_channel.mention}\n"
+            f"📜 Reglas: {rules_channel.mention}\n"
+            f"⚔️ Registro: {log_channel.mention}\n"
+            f"📢 Novedades: {news_channel.mention}\n\n"
+            "La configuración es reutilizable: volver a ejecutar este comando actualiza los paneles y recupera los canales existentes, "
+            "sin crear duplicados. Los rankings por país podrán añadirse después a esta categoría.",
+            ephemeral=True,
+        )
+
+    @bot.tree.command(name="actualizar_rank", description="Suma o resta puntos competitivos a un integrante")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(manage_guild=True)
+    @app_commands.choices(operacion=[
+        app_commands.Choice(name="Sumar puntos", value="sumar"),
+        app_commands.Choice(name="Restar puntos", value="restar"),
+    ])
+    @app_commands.describe(
+        miembro="Integrante al que se le modificarán los puntos",
+        operacion="Elegí si querés sumar o restar puntos del ranking",
+        cantidad="Cantidad de puntos (1 a 5000)",
+        motivo="Motivo que quedará guardado en el historial",
+    )
+    async def actualizar_rank(
+        interaction: discord.Interaction,
+        miembro: discord.Member,
+        operacion: app_commands.Choice[str],
+        cantidad: app_commands.Range[int, 1, 5000],
+        motivo: app_commands.Range[str, 4, 250],
+    ):
+        guild = interaction.guild
+        if not guild or not isinstance(interaction.user, discord.Member) or not _staff_can_manage(interaction.user, guild):
+            await interaction.response.send_message("Comando reservado al staff con permiso Administrar servidor.", ephemeral=True)
+            return
+        if miembro.bot:
+            await interaction.response.send_message("El ranking competitivo está reservado a integrantes humanos.", ephemeral=True)
+            return
+        clean_reason = str(motivo).strip()
+        delta = int(cantidad) if operacion.value == "sumar" else -int(cantidad)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        before, after, applied_delta = await _apply_rank_change(
+            guild.id, miembro.id, delta, clean_reason,
+            actor_id=interaction.user.id, source="ajuste_staff", refresh=True,
+        )
+        await execute(
+            "INSERT INTO audit_records(guild_id,action,actor,target,details,created_at) VALUES(?,?,?,?,?,?)",
+            (guild.id, "Ajuste manual de puntos de ranking", interaction.user.mention, miembro.mention,
+             f"Solicitado: {delta:+d} PTS · Aplicado: {applied_delta:+d} PTS · Total: {before} → {after} · Motivo: {clean_reason[:350]}", stamp()),
+        )
+        log_embed = discord.Embed(
+            title="📊 AJUSTE DE PUNTOS",
+            description=(
+                f"**Integrante:** {miembro.mention}\n"
+                f"**Staff:** {interaction.user.mention}\n"
+                f"**Cambio:** {applied_delta:+,} PTS\n"
+                f"**Balance:** {before:,} → {after:,} PTS\n"
+                f"**Motivo:** {discord.utils.escape_markdown(clean_reason)}"
+            ),
+            colour=GOLD if applied_delta >= 0 else PURPLE,
+            timestamp=utcnow(),
+        )
+        await _post_ranking_event(guild.id, log_embed)
+        action_word = "sumaron" if operacion.value == "sumar" else "restaron"
+        await interaction.followup.send(
+            f"✅ A {miembro.mention} se le {action_word} **{abs(applied_delta):,} puntos**.\n"
+            f"**Antes:** {before:,} PTS · **Ahora:** {after:,} PTS\n"
+            f"**Motivo:** {discord.utils.escape_markdown(clean_reason)}",
+            ephemeral=True,
+        )
+
+    @bot.tree.command(name="registrar_duelo", description="Registra un duelo y aplica los puntos del resultado")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(manage_guild=True)
+    @app_commands.choices(resultado=[
+        app_commands.Choice(name="Duelo limpio", value="limpio"),
+        app_commands.Choice(name="Hacks comprobados", value="hacks"),
+    ])
+    @app_commands.describe(
+        ganador="Integrante que ganó el enfrentamiento",
+        perdedor="Integrante que perdió el enfrentamiento",
+        resultado="Tipo de resultado según las reglas competitivas",
+        observacion="Nota o evidencia resumida del staff",
+    )
+    async def registrar_duelo(
+        interaction: discord.Interaction,
+        ganador: discord.Member,
+        perdedor: discord.Member,
+        resultado: app_commands.Choice[str],
+        observacion: app_commands.Range[str, 4, 250],
+    ):
+        guild = interaction.guild
+        if not guild or not isinstance(interaction.user, discord.Member) or not _staff_can_manage(interaction.user, guild):
+            await interaction.response.send_message("Comando reservado al staff con permiso Administrar servidor.", ephemeral=True)
+            return
+        if ganador.id == perdedor.id or ganador.bot or perdedor.bot:
+            await interaction.response.send_message("Elegí dos integrantes humanos diferentes.", ephemeral=True)
+            return
+        hacks = resultado.value == "hacks"
+        winner_delta, loser_delta = competitive_xp_delta(hacks)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        match_id = time.time_ns()
+        recorded = await record_competitive_result(
+            guild.id, match_id, ganador.id, perdedor.id, ganador.id,
+            hacks_detected=hacks, actor_id=interaction.user.id, reason=str(observacion).strip(),
+        )
+        if not recorded:
+            await interaction.followup.send("Ese resultado ya fue registrado o no pudo validarse.", ephemeral=True)
+            return
+        await execute(
+            "INSERT INTO audit_records(guild_id,action,actor,target,details,created_at) VALUES(?,?,?,?,?,?)",
+            (guild.id, "Duelo competitivo registrado", interaction.user.mention, f"{ganador.mention} vs {perdedor.mention}",
+             f"Resultado: {'hacks comprobados' if hacks else 'limpio'} · Ganador {winner_delta:+d} PTS · Perdedor {loser_delta:+d} PTS · {str(observacion)[:350]}", stamp()),
+        )
+        match_log = discord.Embed(
+            title="⚔️ RESULTADO COMPETITIVO VALIDADO",
+            description=(
+                f"**Ganador:** {ganador.mention} ({winner_delta:+d} PTS)\n"
+                f"**Perdedor:** {perdedor.mention} ({loser_delta:+d} PTS)\n"
+                f"**Resultado:** {'Hacks comprobados' if hacks else 'Duelo limpio'}\n"
+                f"**Validado por:** {interaction.user.mention}\n"
+                f"**Observación:** {discord.utils.escape_markdown(str(observacion).strip())}"
+            ),
+            colour=PURPLE if hacks else GOLD,
+            timestamp=utcnow(),
+        )
+        await _post_ranking_event(guild.id, match_log)
+        await interaction.followup.send(
+            f"🏆 **Resultado registrado**\nGanador: {ganador.mention} (**{winner_delta:+d} PTS**)\n"
+            f"Perdedor: {perdedor.mention} (**{loser_delta:+d} PTS**)\n"
+            f"Tipo: **{'Hacks comprobados' if hacks else 'Duelo limpio'}**\n"
+            "El ranking global y el rol Top 1 ya se actualizaron.",
+            ephemeral=True,
+        )
+
+    @bot.tree.command(name="mi_posicion", description="Consultá tu puesto actual en el ranking global")
+    @app_commands.guild_only()
+    async def mi_posicion(interaction: discord.Interaction):
+        guild = interaction.guild
+        if not guild:
+            await interaction.response.send_message("Usá este comando dentro de VBK.", ephemeral=True)
+            return
+        profile = await ensure_profile(guild.id, interaction.user.id)
+        points = int(profile.get("rank_points", 0))
+        rank_row = await fetchone(
+            "SELECT COUNT(*) + 1 AS rank FROM divine_profiles WHERE guild_id=? AND rank_points>0 "
+            "AND (rank_points>? OR (rank_points=? AND wins>?) OR (rank_points=? AND wins=? AND user_id<?))",
+            (guild.id, points, points, int(profile.get("wins", 0)), points, int(profile.get("wins", 0)), interaction.user.id),
+        ) if points > 0 else None
+        rank = int(rank_row["rank"]) if rank_row else None
+        description = (
+            f"**Puesto:** #{rank}\n**Puntos competitivos:** {points:,} PTS\n**Nivel DIVINE:** {profile.get('level', 1)}\n"
+            f"**Victorias:** {profile.get('wins', 0)} · **Derrotas:** {profile.get('losses', 0)}"
+            if rank else "Todavía no tenés puntos competitivos. Registrá tu primer duelo para entrar en la clasificación."
+        )
+        embed = discord.Embed(title="👑 TU POSICIÓN · VBK GLOBAL", description=description, colour=GOLD)
+        embed.set_thumbnail(url=interaction.user.display_avatar.url)
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @bot.tree.command(name="historial_rank", description="Consultá los últimos movimientos de puntos competitivos")
+    @app_commands.guild_only()
+    async def historial_rank(interaction: discord.Interaction, miembro: Optional[discord.Member] = None):
+        guild = interaction.guild
+        if not guild:
+            await interaction.response.send_message("Usá este comando dentro de VBK.", ephemeral=True)
+            return
+        target = miembro or interaction.user
+        if target.id != interaction.user.id and (not isinstance(interaction.user, discord.Member) or not _staff_can_manage(interaction.user, guild)):
+            await interaction.response.send_message("Solo podés consultar tu propio historial.", ephemeral=True)
+            return
+        rows = await fetchall(
+            "SELECT delta,points_before,points_after,reason,source,created_at FROM divine_rank_transactions "
+            "WHERE guild_id=? AND user_id=? ORDER BY id DESC LIMIT 10",
+            (guild.id, target.id),
+        )
+        lines = [
+            f"`{row['created_at'][:16].replace('T',' ')}` · **{int(row['delta']):+d} PTS** · "
+            f"{int(row['points_before']):,} → {int(row['points_after']):,} PTS\n_{discord.utils.escape_markdown(str(row['reason']))[:140]}_"
+            for row in rows
+        ]
+        embed = discord.Embed(
+            title=f"📜 HISTORIAL DE PUNTOS · {discord.utils.escape_markdown(target.display_name)}",
+            description="\n\n".join(lines) if lines else "Todavía no hay movimientos registrados.",
+            colour=LILAC,
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @bot.tree.command(name="registrar_aporte", description="Registra una contribución verificable de un integrante (staff)")
     @app_commands.guild_only()

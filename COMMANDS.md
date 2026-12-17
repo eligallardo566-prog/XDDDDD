@@ -27,3 +27,14 @@
 Se conservan, entre otros: `/armar_server`, `/actualizar_embeds`, `/crear_guia_staff`, `/crear_guia_roles`, `/crear_guia_comandos`, `/panel_dios`, `/activar_dios`, `/preguntar`, `/buscar`, `/dios_memoria`, `/dios_staff`, `/identidad`, `/vincular_roblox`, `/mi_estadistica`, `/seguridad_estado`, `/postulaciones`, `/resolver_postulacion`, `/historial_combate`, `/inscribirse_evento`, `/salir_evento`, `/cancelar_evento`, `/ver_inscriptos_evento`, `/base_datos`, `/exportar_registros`, `/dios_estado` y `/publicar_actualizacion_dios` (comunicado DIVINE).
 
 Discord muestra los comandos según la sincronización del árbol y los permisos de la cuenta.
+
+
+## Ranking competitivo global (4.3)
+
+- `/crear_ranking_general` — crea/recupera la categoría `🏆・VBK RANKINGS`, el canal general, el reglamento, el registro competitivo, las novedades y el rol automático Top 1.
+- `/actualizar_rank miembro operacion cantidad motivo` — staff suma o resta puntos competitivos a una persona mencionada.
+- `/registrar_duelo ganador perdedor resultado observacion` — staff registra un duelo limpio o un caso de hacks comprobados y aplica las reglas de puntos.
+- `/mi_posicion` — consulta el propio puesto y puntaje.
+- `/historial_rank [miembro]` — consulta los últimos movimientos propios; el staff puede consultar a otro integrante.
+
+Reglas: duelo limpio, ganador +100 / perdedor -50; hacks comprobados, ganador -100 / perdedor +100. Hacks y runeo están prohibidos. El saldo de puntos no puede quedar por debajo de cero. Los puntos competitivos se guardan separados del XP de actividad y niveles.
