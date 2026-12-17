@@ -842,21 +842,64 @@ async def _ensure_ranking_text_channel(
     return channel
 
 
+def _embed_as_plain_text(embed: discord.Embed, max_length: int = 1900) -> str:
+    """Render an embed as readable plain text when Embed Links is unavailable."""
+    data = embed.to_dict()
+    parts: list[str] = []
+    if data.get("title"):
+        parts.append(f"**{data['title']}**")
+    if data.get("description"):
+        parts.append(str(data["description"]))
+    for field in data.get("fields", []):
+        name = str(field.get("name", ""))
+        value = str(field.get("value", ""))
+        parts.append(f"**{name}**\n{value}" if name else value)
+    footer = data.get("footer") or {}
+    if footer.get("text"):
+        parts.append(f"_{footer['text']}_")
+    content = "\n\n".join(part for part in parts if part).strip()
+    if len(content) > max_length:
+        content = content[: max_length - 24].rsplit("\n", 1)[0] + "\n… (contenido abreviado)"
+    return content or "🏆 Ranking competitivo VBK actualizado."
+
+
+async def _upsert_ranking_post(
+    channel: discord.TextChannel,
+    embed: discord.Embed,
+    message_id: int | None,
+    *,
+    embed_allowed: bool = True,
+) -> discord.Message:
+    """Edit the known board message by ID; fall back to text without Embed Links."""
+    allowed = discord.AllowedMentions.none()
+    plain = _embed_as_plain_text(embed)
+    if message_id:
+        partial = channel.get_partial_message(int(message_id))
+        try:
+            if embed_allowed:
+                return await partial.edit(embed=embed, content=None, allowed_mentions=allowed)
+            return await partial.edit(content=plain, embed=None, allowed_mentions=allowed)
+        except discord.NotFound:
+            pass
+        except discord.Forbidden as exc:
+            # The saved message may not belong to this bot anymore. Publish a
+            # replacement, then the caller persists its new ID.
+            print(f"VBK ranking: no se pudo editar el panel {message_id}: {exc}; se publicará uno nuevo.")
+    if embed_allowed:
+        try:
+            return await channel.send(embed=embed, allowed_mentions=allowed)
+        except discord.Forbidden:
+            # A permission change can happen after permissions_for() was read.
+            return await channel.send(content=plain, allowed_mentions=allowed)
+    return await channel.send(content=plain, allowed_mentions=allowed)
+
+
 async def _ensure_hub_post(
     channel: discord.TextChannel,
     embed: discord.Embed,
     message_id: int | None,
 ) -> discord.Message:
-    message = None
-    if message_id:
-        try:
-            message = await channel.fetch_message(int(message_id))
-        except discord.HTTPException:
-            message = None
-    if message:
-        await message.edit(embed=embed, content=None, allowed_mentions=discord.AllowedMentions.none())
-        return message
-    return await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+    return await _upsert_ranking_post(channel, embed, message_id)
 
 
 def _outbox_lock(guild_id: int) -> asyncio.Lock:
@@ -868,7 +911,7 @@ def _outbox_lock(guild_id: int) -> asyncio.Lock:
 
 
 async def _flush_ranking_outbox(guild_id: int) -> int:
-    """Deliver durable rank events in order; failed sends remain pending."""
+    """Deliver durable competitive events in order, with text fallback."""
     client = _RANKING_BOT
     if client is None or not client.is_ready():
         return 0
@@ -881,14 +924,20 @@ async def _flush_ranking_outbox(guild_id: int) -> int:
             try:
                 channel = await client.fetch_channel(int(hub["log_channel_id"]))
             except (discord.NotFound, discord.Forbidden, discord.HTTPException) as exc:
-                print(f"VBK ranking outbox: canal de registro no disponible: {type(exc).__name__}")
+                print(f"VBK ranking outbox: canal de registro no disponible: {type(exc).__name__}: {exc}")
                 return 0
         if not isinstance(channel, discord.TextChannel):
+            print("VBK ranking outbox: el canal configurado no es un canal de texto.")
             return 0
         me = channel.guild.me or (client.user and channel.guild.get_member(client.user.id))
-        if me and not channel.permissions_for(me).send_messages:
-            print("VBK ranking outbox: faltan permisos Enviar mensajes en #registro-competitivo.")
+        perms = channel.permissions_for(me) if me else None
+        if not perms or not perms.view_channel or not perms.send_messages:
+            print("VBK ranking outbox: faltan Ver canal y/o Enviar mensajes en #registro-competitivo.")
             return 0
+        embed_allowed = bool(perms.embed_links)
+        if not embed_allowed:
+            print("VBK ranking outbox: falta Insertar enlaces; se enviarán los registros como texto.")
+
         delivered = 0
         while delivered < 1000:
             rows = await fetchall(
@@ -900,26 +949,51 @@ async def _flush_ranking_outbox(guild_id: int) -> int:
                 break
             for row in rows:
                 try:
-                    embed = discord.Embed.from_dict(json.loads(row["payload_json"]))
-                    for attempt in range(3):
-                        try:
+                    payload = json.loads(row["payload_json"])
+                    embed = discord.Embed.from_dict(payload)
+                    try:
+                        if embed_allowed:
                             await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
-                            await execute(
-                                "UPDATE divine_rank_event_outbox SET delivered_at=? WHERE id=? AND delivered_at IS NULL",
-                                (stamp(), int(row["id"])),
+                        else:
+                            await channel.send(
+                                content=_embed_as_plain_text(embed),
+                                allowed_mentions=discord.AllowedMentions.none(),
                             )
-                            delivered += 1
-                            break
-                        except discord.Forbidden:
-                            print("VBK ranking outbox: Discord denegó el envío; evento conservado en cola.")
-                            return delivered
-                        except discord.HTTPException as exc:
-                            if attempt == 2:
-                                print(f"VBK ranking outbox: evento {row['id']} pendiente: {type(exc).__name__}")
+                    except discord.Forbidden as exc:
+                        # Permissions may have changed between permission check and send.
+                        print(f"VBK ranking outbox: envío denegado; evento {row['id']} queda pendiente: {exc}")
+                        return delivered
+                    except discord.HTTPException as exc:
+                        if embed_allowed and getattr(exc, "code", None) == 50013:
+                            try:
+                                await channel.send(
+                                    content=_embed_as_plain_text(embed),
+                                    allowed_mentions=discord.AllowedMentions.none(),
+                                )
+                            except discord.HTTPException as text_exc:
+                                print(f"VBK ranking outbox: evento {row['id']} pendiente: {type(text_exc).__name__}: {text_exc}")
                                 return delivered
-                            await asyncio.sleep(1 + attempt)
+                        else:
+                            if getattr(exc, "status", 0) == 429:
+                                await asyncio.sleep(min(float(getattr(exc, "retry_after", 2.0)), 10.0))
+                                try:
+                                    if embed_allowed:
+                                        await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+                                    else:
+                                        await channel.send(content=_embed_as_plain_text(embed), allowed_mentions=discord.AllowedMentions.none())
+                                except discord.HTTPException as retry_exc:
+                                    print(f"VBK ranking outbox: evento {row['id']} pendiente: {type(retry_exc).__name__}")
+                                    return delivered
+                            else:
+                                print(f"VBK ranking outbox: evento {row['id']} pendiente: {type(exc).__name__}: {exc}")
+                                return delivered
+                    await execute(
+                        "UPDATE divine_rank_event_outbox SET delivered_at=? WHERE id=? AND delivered_at IS NULL",
+                        (stamp(), int(row["id"])),
+                    )
+                    delivered += 1
                 except (ValueError, TypeError, KeyError) as exc:
-                    print(f"VBK ranking outbox: evento {row['id']} inválido: {type(exc).__name__}")
+                    print(f"VBK ranking outbox: evento {row['id']} inválido: {type(exc).__name__}: {exc}")
                     return delivered
         return delivered
 
@@ -937,7 +1011,7 @@ async def _post_ranking_event(guild_id: int, embed: discord.Embed) -> None:
 
 
 async def _sync_top_one_role(guild: discord.Guild, *, create_role: bool = False) -> bool:
-    """Reconcile the Top 1 role against the real leaderboard, including stale holders."""
+    """Idempotently reconcile the Top 1 role against the committed leaderboard."""
     lock = _RANKING_ROLE_LOCKS.setdefault(guild.id, asyncio.Lock())
     async with lock:
         role = discord.utils.get(guild.roles, name=TOP_ONE_ROLE_NAME)
@@ -945,7 +1019,7 @@ async def _sync_top_one_role(guild: discord.Guild, *, create_role: bool = False)
             try:
                 role = await _get_or_create_top_one_role(guild)
             except discord.HTTPException as exc:
-                print(f"VBK ranking: no se pudo crear el rol Top 1: {type(exc).__name__}")
+                print(f"VBK ranking: no se pudo crear el rol Top 1: {type(exc).__name__}: {exc}")
                 return False
         if role is None:
             return False
@@ -956,81 +1030,122 @@ async def _sync_top_one_role(guild: discord.Guild, *, create_role: bool = False)
         if bot_member is None or role >= bot_member.top_role:
             print("VBK ranking: el rol Top 1 debe estar debajo del rol más alto de DIOS.")
             return False
+        me_perms = guild.me.guild_permissions if guild.me else None
+        if me_perms and not me_perms.manage_roles:
+            print("VBK ranking: DIOS no tiene Administrar roles.")
+            return False
+
+        leader_row = await fetchone(
+            "SELECT user_id,rank_points FROM divine_profiles WHERE guild_id=? AND rank_points>0 "
+            "ORDER BY rank_points DESC,wins DESC,user_id ASC LIMIT 1",
+            (guild.id,),
+        )
+        leader_id = int(leader_row["user_id"]) if leader_row else None
 
         try:
             if not guild.chunked:
                 await guild.chunk(cache=True)
         except (discord.HTTPException, discord.ClientException) as exc:
-            print(f"VBK ranking: no se pudo completar la caché de miembros: {type(exc).__name__}")
+            print(f"VBK ranking: caché parcial de miembros: {type(exc).__name__}: {exc}")
 
-        rows = await fetchall(
-            "SELECT user_id FROM divine_profiles WHERE guild_id=? AND rank_points>0 "
-            "ORDER BY rank_points DESC,wins DESC,user_id ASC LIMIT 1",
-            (guild.id,),
-        )
-        new_user_id = int(rows[0]["user_id"]) if rows else None
-        winner = None
-        if new_user_id:
-            winner = guild.get_member(new_user_id)
-            if winner is None:
-                try:
-                    winner = await guild.fetch_member(new_user_id)
-                except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-                    winner = None
-            if winner is None:
-                print(f"VBK ranking: el líder {new_user_id} no está disponible en el servidor; Top 1 queda pendiente.")
+        # Role.members and guild.members can both contain stale cached role state.
+        # Re-fetch only known holders before changing anything to avoid add/remove
+        # churn when repair is run repeatedly.
+        holder_ids = {member.id for member in role.members}
+        holder_ids.update(member.id for member in guild.members if role in member.roles)
+        fresh_holders: dict[int, discord.Member] = {}
+        for holder_id in holder_ids:
+            try:
+                fresh_holders[holder_id] = await guild.fetch_member(holder_id)
+            except discord.NotFound:
+                continue
+            except (discord.Forbidden, discord.HTTPException) as exc:
+                print(f"VBK ranking: no se pudo verificar el titular {holder_id}: {type(exc).__name__}")
+                return False
+
+        winner: discord.Member | None = None
+        if leader_id is not None:
+            try:
+                winner = await guild.fetch_member(leader_id)
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException) as exc:
+                print(f"VBK ranking: líder {leader_id} no disponible: {type(exc).__name__}")
                 return False
             if winner.top_role >= bot_member.top_role:
-                print(f"VBK ranking: no se puede asignar Top 1 a {new_user_id}; su rol supera la jerarquía de DIOS.")
+                print(f"VBK ranking: DIOS no puede administrar al líder {leader_id}; revisar jerarquía.")
                 return False
 
-        # Remove stale Top 1 holders, not just the previous ID stored in settings.
-        known_members = {member.id: member for member in [*guild.members, *role.members]}
-        stale_holders = [member for member in known_members.values() if role in member.roles and member.id != new_user_id]
-        removal_failed = False
-        for member in stale_holders:
+        # Remove only holders that Discord confirms are stale. The leader is never
+        # removed during reconciliation, even if its local cache was outdated.
+        for holder_id, holder in fresh_holders.items():
+            if holder_id == leader_id or role not in holder.roles:
+                continue
             removed = False
             for attempt in range(3):
                 try:
-                    await member.remove_roles(role, reason="VBK DIVINE SYSTEM: reconciliar el Top 1 global")
+                    await holder.remove_roles(role, reason="VBK DIVINE SYSTEM: reconciliar el Top 1 global", atomic=True)
                     removed = True
                     break
                 except discord.HTTPException as exc:
                     if attempt == 2:
-                        removal_failed = True
-                        print(f"VBK ranking: no se pudo retirar Top 1 de {member.id}: {type(exc).__name__}")
+                        print(f"VBK ranking: no se pudo retirar Top 1 de {holder_id}: {type(exc).__name__}: {exc}")
                     else:
                         await asyncio.sleep(1 + attempt)
             if not removed:
-                continue
+                return False
 
-        if winner and role not in winner.roles:
+        if winner is not None and role not in winner.roles:
             for attempt in range(3):
                 try:
-                    await winner.add_roles(role, reason="VBK DIVINE SYSTEM: primer puesto global")
+                    await winner.add_roles(role, reason="VBK DIVINE SYSTEM: primer puesto global", atomic=True)
                     break
                 except discord.HTTPException as exc:
                     if attempt == 2:
-                        print(f"VBK ranking: no se pudo asignar Top 1 a {winner.id}: {type(exc).__name__}")
+                        print(f"VBK ranking: no se pudo asignar Top 1 a {winner.id}: {type(exc).__name__}: {exc}")
                         return False
                     await asyncio.sleep(1 + attempt)
-        await _set_setting(guild.id, "divine_top_one_user", str(new_user_id or ""))
-        return not removal_failed
+
+        # Verify actual server state after changes instead of trusting stale cache.
+        if winner is not None:
+            try:
+                verified_winner = await guild.fetch_member(winner.id)
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException) as exc:
+                print(f"VBK ranking: no se pudo verificar Top 1 del líder: {type(exc).__name__}")
+                return False
+            if role not in verified_winner.roles:
+                print(f"VBK ranking: Discord todavía no confirma Top 1 para {winner.id}.")
+                return False
+        for holder_id in holder_ids:
+            if holder_id == leader_id:
+                continue
+            try:
+                verified_holder = await guild.fetch_member(holder_id)
+            except discord.NotFound:
+                continue
+            except (discord.Forbidden, discord.HTTPException):
+                return False
+            if role in verified_holder.roles:
+                print(f"VBK ranking: el rol Top 1 sigue asignado a un titular anterior {holder_id}.")
+                return False
+
+        await _set_setting(guild.id, "divine_top_one_user", str(leader_id or ""))
+        if leader_id is None:
+            print("VBK ranking: no hay jugador con puntos positivos; rol Top 1 liberado.")
+        else:
+            print(f"VBK ranking: Top 1 confirmado para {leader_id}.")
+        return True
 
 
-async def _refresh_ranking_board(guild_id: int) -> bool:
-    """Publish the latest committed balance and reconcile Top 1.
-
-    Returns True only when the global board edit/send succeeds. A failed edit
-    remains recoverable via the next award, reconnect, or /reparar_ranking.
-    """
+async def _refresh_ranking_board(guild_id: int, *, sync_role: bool = True) -> bool:
+    """Refresh the one global board from committed SQLite state."""
     client = _RANKING_BOT
     if client is None or not client.is_ready():
+        print("VBK ranking: cliente Discord todavía no está listo.")
         return False
     lock = _RANKING_REFRESH_LOCKS.setdefault(guild_id, asyncio.Lock())
     async with lock:
         guild = client.get_guild(guild_id)
         if guild is None:
+            print(f"VBK ranking: servidor {guild_id} no está en caché.")
             return False
         config = await fetchone(
             "SELECT channel_id,message_id FROM divine_ranking_boards WHERE guild_id=? AND scope_key='global'",
@@ -1043,43 +1158,45 @@ async def _refresh_ranking_board(guild_id: int) -> bool:
                 try:
                     channel = await client.fetch_channel(int(config["channel_id"]))
                 except (discord.NotFound, discord.Forbidden, discord.HTTPException) as exc:
-                    print(f"VBK ranking: canal del tablero no disponible: {type(exc).__name__}")
+                    print(f"VBK ranking: no se puede abrir el canal {config['channel_id']}: {type(exc).__name__}: {exc}")
                     channel = None
-            if isinstance(channel, discord.TextChannel):
+            if not isinstance(channel, discord.TextChannel):
+                print("VBK ranking: el canal configurado no existe o no es un canal de texto.")
+            else:
                 me = guild.me or (client.user and guild.get_member(client.user.id))
                 perms = channel.permissions_for(me) if me else None
-                if not perms or not (perms.view_channel and perms.send_messages and perms.embed_links and perms.read_message_history):
-                    print("VBK ranking: faltan permisos Ver canal, Enviar mensajes, Insertar enlaces o Ver historial.")
+                if not perms or not perms.view_channel or not perms.send_messages:
+                    print("VBK ranking: faltan Ver canal y/o Enviar mensajes en #ranking-general.")
                 else:
-                    # Always build after acquiring the guild lock from the latest DB rows.
                     embed = await make_ranking_embed(guild_id)
-                    message = None
                     message_id = config.get("message_id")
-                    if message_id:
-                        try:
-                            message = await channel.fetch_message(int(message_id))
-                        except discord.NotFound:
-                            message = None
-                        except discord.HTTPException as exc:
-                            print(f"VBK ranking: error al buscar publicación: {type(exc).__name__}")
                     try:
-                        if message:
-                            await message.edit(embed=embed, allowed_mentions=discord.AllowedMentions.none())
-                        else:
-                            message = await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+                        message = await _upsert_ranking_post(
+                            channel,
+                            embed,
+                            int(message_id) if message_id else None,
+                            embed_allowed=bool(perms.embed_links),
+                        )
                         await execute(
                             "UPDATE divine_ranking_boards SET message_id=?,updated_at=? WHERE guild_id=? AND scope_key='global'",
                             (message.id, stamp(), guild_id),
                         )
                         board_ok = True
+                        if not perms.embed_links:
+                            print("VBK ranking: panel publicado como texto porque falta Insertar enlaces.")
+                    except discord.Forbidden as exc:
+                        print(f"VBK ranking: Discord denegó publicar/editar el panel: {type(exc).__name__}: {exc}")
                     except discord.HTTPException as exc:
-                        print(f"VBK ranking: no se pudo actualizar el canal: {type(exc).__name__}: {exc}")
+                        print(f"VBK ranking: error HTTP al actualizar el panel: {type(exc).__name__}: {exc}")
+                    except Exception as exc:
+                        print(f"VBK ranking: error inesperado al actualizar el panel: {type(exc).__name__}: {exc}")
         else:
-            print(f"VBK ranking: no existe configuración del panel global para guild={guild_id}; ejecutá /crear_ranking_general.")
+            print(f"VBK ranking: no existe configuración global para guild={guild_id}; ejecutá /crear_ranking_general.")
 
-        role_ok = await _sync_top_one_role(guild, create_role=bool(config))
-        if not role_ok:
-            print(f"VBK ranking: el panel se publicó, pero Top 1 requiere revisión en guild={guild_id}.")
+        if sync_role:
+            role_ok = await _sync_top_one_role(guild, create_role=bool(config))
+            if not role_ok:
+                print(f"VBK ranking: panel_ok={board_ok}; Top 1 no confirmado en guild={guild_id}.")
         await _flush_ranking_outbox(guild_id)
         return board_ok
 
@@ -1316,8 +1433,9 @@ async def register_divine_commands(bot: discord.Client) -> None:
             await interaction.response.send_message("Comando reservado al staff con permiso Administrar servidor.", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
-        role_ok = await _sync_top_one_role(guild, create_role=True)
-        await _refresh_ranking_board(guild.id)
+
+        # The board refresher also reconciles Top 1; do it once per repair run.
+        panel_ok = await _refresh_ranking_board(guild.id, sync_role=True)
         await _flush_ranking_outbox(guild.id)
         pending_row = await fetchone(
             "SELECT COUNT(*) AS total FROM divine_rank_event_outbox WHERE guild_id=? AND delivered_at IS NULL",
@@ -1328,25 +1446,35 @@ async def register_divine_commands(bot: discord.Client) -> None:
             "ORDER BY rank_points DESC,wins DESC,user_id ASC LIMIT 1",
             (guild.id,),
         )
-        pending = int(pending_row.get("total", 0))
+        pending = int(pending_row.get("total", 0) or 0)
         role = discord.utils.get(guild.roles, name=TOP_ONE_ROLE_NAME)
-        leader_has_role = False
-        if leader and role:
-            leader_member = guild.get_member(int(leader["user_id"]))
-            if leader_member is None:
+        role_status = "⚠️ Rol Top 1 no confirmado"
+        leader_text = "Sin líder con puntos positivos; el rol Top 1 debe quedar libre."
+        if leader:
+            leader_id = int(leader["user_id"])
+            leader_text = f"<@{leader_id}> · **{int(leader['rank_points']):,} PTS**"
+            if role:
                 try:
-                    leader_member = await guild.fetch_member(int(leader["user_id"]))
-                except discord.HTTPException:
-                    leader_member = None
-            leader_has_role = bool(leader_member and role in leader_member.roles)
-        status = "✅ Top 1 sincronizado" if role_ok and (not leader or leader_has_role) else "⚠️ Revisá jerarquía/permisos de roles"
-        log_status = "✅ Registro al día" if pending == 0 else f"⚠️ {pending} evento(s) pendientes; revisá permisos del canal de registro"
-        leader_text = (
-            f"<@{int(leader['user_id'])}> · **{int(leader['rank_points']):,} PTS**"
-            if leader else "Sin líder todavía"
-        )
+                    leader_member = await guild.fetch_member(leader_id)
+                    if role in leader_member.roles:
+                        role_status = "✅ Top 1 confirmado en Discord"
+                except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                    role_status = "⚠️ No se pudo verificar el rol del líder"
+        elif role:
+            holders = []
+            for member in role.members:
+                try:
+                    fresh = await guild.fetch_member(member.id)
+                    if role in fresh.roles:
+                        holders.append(fresh.id)
+                except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                    continue
+            role_status = "✅ Sin líder; ningún titular activo" if not holders else f"⚠️ Hay {len(holders)} titular(es) sin líder"
+
+        panel_status = "✅ Panel general actualizado" if panel_ok else "⚠️ Panel general NO confirmado; revisar permisos/canal y logs de Railway"
+        log_status = "✅ Registro al día" if pending == 0 else f"⚠️ {pending} evento(s) siguen pendientes en registro-competitivo"
         await interaction.followup.send(
-            f"**Diagnóstico del ranking completado**\n{status}\n{log_status}\n**Líder:** {leader_text}",
+            f"**Diagnóstico del ranking**\n{panel_status}\n{role_status}\n{log_status}\n**Líder:** {leader_text}",
             ephemeral=True,
         )
 
@@ -1416,10 +1544,10 @@ async def register_divine_commands(bot: discord.Client) -> None:
                 ),
             )
             me_perms = global_channel.permissions_for(bot_member)
-            if not (me_perms.view_channel and me_perms.send_messages and me_perms.embed_links and me_perms.read_message_history):
+            if not (me_perms.view_channel and me_perms.send_messages and me_perms.embed_links):
                 await interaction.followup.send(
                     "⚠️ DIOS no tiene permisos suficientes en el canal general. Activá **Ver canal**, "
-                    "**Enviar mensajes**, **Insertar enlaces** y **Ver historial de mensajes**.",
+                    "**Enviar mensajes** e **Insertar enlaces**.",
                     ephemeral=True,
                 )
                 return
@@ -1484,11 +1612,10 @@ async def register_divine_commands(bot: discord.Client) -> None:
             and bot_member.guild_permissions.manage_roles
             and bot_member.guild_permissions.send_messages
             and bot_member.guild_permissions.embed_links
-            and bot_member.guild_permissions.read_message_history
         ):
             await interaction.response.send_message(
                 "DIOS necesita **Administrar canales**, **Administrar roles**, **Enviar mensajes**, "
-                "**Insertar enlaces** y **Ver historial de mensajes** para configurar toda la categoría.",
+                "**Insertar enlaces** para configurar toda la categoría.",
                 ephemeral=True,
             )
             return
@@ -1647,6 +1774,7 @@ async def register_divine_commands(bot: discord.Client) -> None:
         )
         await interaction.followup.send(
             f"✅ A {miembro.mention} se le {action_word} **{abs(applied_delta):,} puntos**.\n"
+            f"**ID de Discord del objetivo:** `{miembro.id}`\n"
             f"**Antes:** {before:,} PTS · **Ahora:** {confirmed_points:,} PTS\n"
             f"**Cambio de esta operación:** {applied_delta:+,} PTS\n"
             f"{panel_status}\n"
@@ -1709,13 +1837,14 @@ async def register_divine_commands(bot: discord.Client) -> None:
         else:
             panel_status = (
                 "⚠️ Los puntos sí quedaron guardados, pero el panel público no pudo confirmarse. "
-                "Revisá que DIOS tenga Ver canal, Enviar mensajes, Insertar enlaces y Ver historial "
+                "Revisá que DIOS tenga Ver canal, Enviar mensajes e Insertar enlaces "
                 "en #🏆・ranking-general; después ejecutá /reparar_ranking."
             )
             if panel_error:
                 panel_status += f"\nDiagnóstico: `{panel_error[:180]}`"
         await interaction.followup.send(
             f"✅ Ajuste aplicado a {miembro.mention}: **{applied_delta:+,} puntos**. "
+            f"**ID de Discord del objetivo:** `{miembro.id}`\n"
             f"Saldo confirmado en la base: **{confirmed:,} PTS**.\n{panel_status}",
             ephemeral=True,
         )
@@ -1785,33 +1914,53 @@ async def register_divine_commands(bot: discord.Client) -> None:
             ephemeral=True,
         )
 
-    @bot.tree.command(name="mi_posicion", description="Consultá tu puesto actual en el ranking global")
+    @bot.tree.command(name="mi_posicion", description="Consultá tu posición o la de un integrante del ranking global")
     @app_commands.guild_only()
-    async def mi_posicion(interaction: discord.Interaction):
+    @app_commands.describe(miembro="Opcional: integrante que querés consultar (solo staff puede consultar a otros)")
+    async def mi_posicion(interaction: discord.Interaction, miembro: Optional[discord.Member] = None):
         guild = interaction.guild
         if not guild:
             await interaction.response.send_message("Usá este comando dentro de VBK.", ephemeral=True)
             return
-        await ensure_profile(guild.id, interaction.user.id)
-        # Always read the committed balance afresh; this is the same source used by the public board.
+
+        target = miembro or interaction.user
+        is_self = int(target.id) == int(interaction.user.id)
+        if not is_self and (
+            not isinstance(interaction.user, discord.Member)
+            or not _staff_can_manage(interaction.user, guild)
+        ):
+            await interaction.response.send_message(
+                "Solo el staff puede consultar la posición de otro integrante. Para ver tu propio puesto, usá `/mi_posicion` sin mencionar a nadie.",
+                ephemeral=True,
+            )
+            return
+
+        # Consult exactly the same Discord account ID that /rank_general receives.
+        await ensure_profile(guild.id, target.id)
         profile = await fetchone(
             "SELECT rank_points,level,wins,losses FROM divine_profiles WHERE guild_id=? AND user_id=?",
-            (guild.id, interaction.user.id),
+            (guild.id, target.id),
         ) or {"rank_points": 0, "level": 1, "wins": 0, "losses": 0}
-        points = int(profile.get("rank_points", 0))
+        points = max(0, int(profile.get("rank_points", 0) or 0))
+        wins = max(0, int(profile.get("wins", 0) or 0))
+        losses = max(0, int(profile.get("losses", 0) or 0))
         rank_row = await fetchone(
             "SELECT COUNT(*) + 1 AS rank FROM divine_profiles WHERE guild_id=? AND rank_points>=0 "
             "AND (rank_points>? OR (rank_points=? AND wins>?) OR (rank_points=? AND wins=? AND user_id<?))",
-            (guild.id, points, points, int(profile.get("wins", 0)), points, int(profile.get("wins", 0)), interaction.user.id),
+            (guild.id, points, points, wins, points, wins, target.id),
         )
-        rank = int(rank_row["rank"]) if rank_row else None
+        rank = int(rank_row["rank"]) if rank_row else 1
+        heading = "👑 TU POSICIÓN · VBK GLOBAL" if is_self else "🔎 POSICIÓN DEL INTEGRANTE · VBK GLOBAL"
         description = (
-            f"**Puesto:** #{rank}\n**Puntos competitivos:** {points:,} PTS\n**Nivel DIVINE:** {profile.get('level', 1)}\n"
-            f"**Victorias:** {profile.get('wins', 0)} · **Derrotas:** {profile.get('losses', 0)}"
-            if rank else "Todavía no tenés puntos competitivos. Registrá tu primer duelo para entrar en la clasificación."
+            f"**Cuenta consultada:** {target.mention}\n"
+            f"**ID de Discord:** `{target.id}`\n"
+            f"**Puesto:** #{rank}\n"
+            f"**Puntos competitivos:** {points:,} PTS\n"
+            f"**Nivel DIVINE:** {max(1, int(profile.get('level', 1) or 1))}\n"
+            f"**Victorias:** {wins} · **Derrotas:** {losses}"
         )
-        embed = discord.Embed(title="👑 TU POSICIÓN · VBK GLOBAL", description=description, colour=GOLD)
-        embed.set_thumbnail(url=interaction.user.display_avatar.url)
+        embed = discord.Embed(title=heading, description=description, colour=GOLD)
+        embed.set_thumbnail(url=target.display_avatar.url)
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @bot.tree.command(name="historial_rank", description="Consultá los últimos movimientos de puntos competitivos")

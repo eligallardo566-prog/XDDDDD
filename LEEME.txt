@@ -1,0 +1,14 @@
+VBK DIVINE SYSTEM 4.5.7 — DIAGNÓSTICO DE IDENTIDAD DEL RANKING
+
+Archivo incluido: divine_system.py
+
+Cambio:
+- /mi_posicion admite el parámetro opcional miembro.
+- Sin parámetro, consulta al usuario que ejecuta el comando (comportamiento habitual).
+- Con miembro, el staff puede consultar el perfil exacto de ese integrante.
+- La respuesta muestra el ID de Discord para comparar el usuario acreditado por /rank_general y evitar confundir cuentas con nombres visibles iguales.
+- No cambia tablas, puntos, historial, IDs de mensajes ni configuración del ranking.
+
+Instalación:
+Reemplazar únicamente divine_system.py en la raíz del repositorio y desplegar.
+Conservar el volumen y dios.sqlite3.
