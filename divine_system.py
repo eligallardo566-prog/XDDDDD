@@ -648,11 +648,11 @@ async def make_missions_embed(guild_id: int, user_id: int) -> discord.Embed:
 async def make_ranking_embed(guild_id: int, limit: int = 25) -> discord.Embed:
     rows = await fetchall(
         "SELECT user_id,rank_points,level,wins,losses FROM divine_profiles "
-        "WHERE guild_id=? AND rank_points>0 ORDER BY rank_points DESC,wins DESC,user_id ASC LIMIT ?",
+        "WHERE guild_id=? AND rank_points>=0 ORDER BY rank_points DESC,wins DESC,user_id ASC LIMIT ?",
         (guild_id, max(1, min(25, int(limit)))),
     )
     total_row = await fetchone(
-        "SELECT COUNT(*) AS total FROM divine_profiles WHERE guild_id=? AND rank_points>0",
+        "SELECT COUNT(*) AS total FROM divine_profiles WHERE guild_id=? AND rank_points>=0",
         (guild_id,),
     ) or {}
     total_participants = int(total_row.get("total", 0))
@@ -1539,8 +1539,35 @@ async def register_divine_commands(bot: discord.Client) -> None:
             (guild.id, "Ajuste manual de puntos de ranking", interaction.user.mention, miembro.mention,
              f"Solicitado: {delta:+d} PTS · Aplicado: {applied_delta:+d} PTS · Total: {before} → {after} · Motivo: {clean_reason[:350]}", stamp()),
         )
+        # Explicit second synchronization for the legacy command. The helper already
+        # attempts a refresh, but this command historically hid a failed board edit.
+        # Re-read committed points and report the actual publication status to staff.
+        panel_ok = False
+        panel_error = None
+        try:
+            await _flush_ranking_outbox(guild.id)
+            panel_ok = await _refresh_ranking_board(guild.id)
+        except Exception as exc:
+            panel_error = f"{type(exc).__name__}: {exc}"
+            print(f"VBK ranking: refresh explícito de /actualizar_rank falló: {panel_error}")
+        latest = await fetchone(
+            "SELECT rank_points FROM divine_profiles WHERE guild_id=? AND user_id=?",
+            (guild.id, miembro.id),
+        ) or {"rank_points": after}
+        confirmed = max(0, int(latest.get("rank_points", after) or 0))
+        if panel_ok:
+            panel_status = "✅ El panel público fue actualizado y confirmado."
+        else:
+            panel_status = (
+                "⚠️ Los puntos sí quedaron guardados, pero el panel público no pudo confirmarse. "
+                "Revisá que DIOS tenga Ver canal, Enviar mensajes, Insertar enlaces y Ver historial "
+                "en #🏆・ranking-general; después ejecutá /reparar_ranking."
+            )
+            if panel_error:
+                panel_status += f"\nDiagnóstico: `{panel_error[:180]}`"
         await interaction.followup.send(
-            f"✅ Ajuste aplicado a {miembro.mention}: **{applied_delta:+,} puntos**. Total: **{after:,} PTS**.",
+            f"✅ Ajuste aplicado a {miembro.mention}: **{applied_delta:+,} puntos**. "
+            f"Saldo confirmado en la base: **{confirmed:,} PTS**.\n{panel_status}",
             ephemeral=True,
         )
 
@@ -1624,10 +1651,10 @@ async def register_divine_commands(bot: discord.Client) -> None:
         ) or {"rank_points": 0, "level": 1, "wins": 0, "losses": 0}
         points = int(profile.get("rank_points", 0))
         rank_row = await fetchone(
-            "SELECT COUNT(*) + 1 AS rank FROM divine_profiles WHERE guild_id=? AND rank_points>0 "
+            "SELECT COUNT(*) + 1 AS rank FROM divine_profiles WHERE guild_id=? AND rank_points>=0 "
             "AND (rank_points>? OR (rank_points=? AND wins>?) OR (rank_points=? AND wins=? AND user_id<?))",
             (guild.id, points, points, int(profile.get("wins", 0)), points, int(profile.get("wins", 0)), interaction.user.id),
-        ) if points > 0 else None
+        )
         rank = int(rank_row["rank"]) if rank_row else None
         description = (
             f"**Puesto:** #{rank}\n**Puntos competitivos:** {points:,} PTS\n**Nivel DIVINE:** {profile.get('level', 1)}\n"
