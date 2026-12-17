@@ -646,41 +646,70 @@ async def make_missions_embed(guild_id: int, user_id: int) -> discord.Embed:
 
 
 async def make_ranking_embed(guild_id: int, limit: int = 25) -> discord.Embed:
+    """Build the single worldwide competitive leaderboard, including zero-point members."""
+    safe_limit = max(1, min(25, int(limit)))
     rows = await fetchall(
         "SELECT user_id,rank_points,level,wins,losses FROM divine_profiles "
-        "WHERE guild_id=? AND rank_points>=0 ORDER BY rank_points DESC,wins DESC,user_id ASC LIMIT ?",
-        (guild_id, max(1, min(25, int(limit)))),
+        "WHERE guild_id=? AND rank_points>=0 "
+        "ORDER BY rank_points DESC,wins DESC,user_id ASC LIMIT ?",
+        (guild_id, safe_limit),
     )
     total_row = await fetchone(
         "SELECT COUNT(*) AS total FROM divine_profiles WHERE guild_id=? AND rank_points>=0",
         (guild_id,),
     ) or {}
-    total_participants = int(total_row.get("total", 0))
+    total_participants = int(total_row.get("total", 0) or 0)
+
     medals = {1: "🥇", 2: "🥈", 3: "🥉"}
     lines = []
     for index, row in enumerate(rows, 1):
-        medal = medals.get(index, f"`#{index:02d}`")
+        marker = medals.get(index, f"**#{index:02d}**")
+        points = max(0, int(row.get("rank_points", 0) or 0))
+        level = max(1, int(row.get("level", 1) or 1))
+        wins = max(0, int(row.get("wins", 0) or 0))
+        losses = max(0, int(row.get("losses", 0) or 0))
         lines.append(
-            f"{medal} <@{row['user_id']}>  ·  **{int(row['rank_points']):,} PTS**  ·  Nivel {row['level']}  ·  "
-            f"🏆 {row['wins']} / ❌ {row['losses']}"
+            f"{marker}  <@{int(row['user_id'])}>\n"
+            f"　　 **{points:,} PTS**  ·  Nivel {level}  ·  🏆 {wins}  /  ❌ {losses}"
         )
+
     embed = discord.Embed(
-        title="🏆 RANKING GLOBAL · THE VBK RENAISSANCE",
-        description=("**Todos los países · Clasificación general**\n"
-                     "Los puestos se ordenan automáticamente según los puntos competitivos.\n\n"
-                     + ("\n".join(lines) if lines else "Todavía no hay puntos registrados. ¡El ranking está esperando a sus primeros competidores!")),
+        title="🏆 RANKING GENERAL MUNDIAL · VBK",
+        description=(
+            "**THE VBK RENAISSANCE**  ·  **TODOS LOS PAÍSES**\n"
+            "Clasificación competitiva oficial del clan. Los integrantes se ordenan por sus puntos "
+            "competitivos acumulados.\n"
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            "🥇 **TOP 1**  ·  🥈 **TOP 2**  ·  🥉 **TOP 3**\n"
+            "📊 El ranking se actualiza automáticamente cada vez que el staff suma o resta puntos "
+            "y cuando se registra un duelo.\n"
+            + ("\n\n".join(lines) if lines else "*Todavía no hay integrantes registrados. ¡El ranking espera a sus primeros competidores!*" )
+        ),
         colour=GOLD,
         timestamp=utcnow(),
     )
-    embed.add_field(name="📊 Participantes clasificados", value=f"**{total_participants}**", inline=True)
     embed.add_field(
-        name="⚔️ Reglas competitivas",
-        value=("Duelo limpio: ganador **+100** · perdedor **−50**\n"
-               "Hacks comprobados: ganador **−100** · perdedor **+100**\n"
-               "🚫 Hacks y runeo prohibidos"),
+        name="📈 DATOS DE LA CLASIFICACIÓN",
+        value=(
+            f"**Integrantes en el ranking:** {total_participants:,}\n"
+            f"**Posiciones mostradas:** {min(total_participants, safe_limit):,} / {total_participants:,}\n"
+            "**Puntuación:** PTS competitivos"
+        ),
         inline=False,
     )
-    embed.set_footer(text="VBK DIVINE SYSTEM · Actualización automática · Fuerza · Lealtad · Victoria")
+    embed.add_field(
+        name="⚔️ REGLAS DE COMPETENCIA",
+        value=(
+            "🟢 Duelo limpio: ganador **+100 PTS** · perdedor **−50 PTS**\n"
+            "🔴 Hacks comprobados: ganador **−100 PTS** · perdedor **+100 PTS**\n"
+            "🚫 Hacks y runeo están prohibidos.\n"
+            "♻️ Llegar a **0 PTS** no elimina a nadie del ranking."
+        ),
+        inline=False,
+    )
+    embed.set_footer(
+        text="VBK DIVINE SYSTEM · TABLA GLOBAL OFICIAL · Fuerza · Lealtad · Victoria"
+    )
     return embed
 
 
@@ -1320,6 +1349,126 @@ async def register_divine_commands(bot: discord.Client) -> None:
             f"**Diagnóstico del ranking completado**\n{status}\n{log_status}\n**Líder:** {leader_text}",
             ephemeral=True,
         )
+
+    @bot.tree.command(name="recrear_ranking_general", description="Reconstruye y publica de nuevo solo el ranking general VBK")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(manage_guild=True)
+    async def recrear_ranking_general(interaction: discord.Interaction):
+        guild = interaction.guild
+        if not guild or not isinstance(interaction.user, discord.Member) or not _staff_can_manage(interaction.user, guild):
+            await interaction.response.send_message(
+                "Comando reservado al staff con permiso Administrar servidor.", ephemeral=True
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            bot_member = guild.me or guild.get_member(bot.user.id if bot.user else 0)
+            if bot_member is None:
+                await interaction.followup.send(
+                    "⚠️ DIOS todavía no pudo identificar su miembro dentro del servidor.", ephemeral=True
+                )
+                return
+            if not bot_member.guild_permissions.manage_channels:
+                await interaction.followup.send(
+                    "⚠️ DIOS necesita el permiso **Administrar canales** para reconstruir el panel general.",
+                    ephemeral=True,
+                )
+                return
+
+            # Recover the existing rankings category. This command is scoped to
+            # the global board and never rebuilds rules, logs, news, or country boards.
+            hub = await fetchone(
+                "SELECT category_id FROM divine_ranking_hub WHERE guild_id=?", (guild.id,)
+            )
+            category = guild.get_channel(int(hub["category_id"])) if hub and hub.get("category_id") else None
+            if not isinstance(category, discord.CategoryChannel):
+                category = discord.utils.get(guild.categories, name=RANKING_CATEGORY_NAME)
+
+            if category is None:
+                category_overwrites = {
+                    guild.default_role: discord.PermissionOverwrite(
+                        view_channel=True, send_messages=False, add_reactions=False
+                    ),
+                    bot_member: discord.PermissionOverwrite(
+                        view_channel=True, send_messages=True, embed_links=True,
+                        manage_messages=True, read_message_history=True
+                    ),
+                }
+                category = await guild.create_category(
+                    RANKING_CATEGORY_NAME,
+                    overwrites=category_overwrites,
+                    reason="VBK DIVINE SYSTEM: reconstruir únicamente el ranking general",
+                )
+
+            board_config = await fetchone(
+                "SELECT channel_id,message_id FROM divine_ranking_boards "
+                "WHERE guild_id=? AND scope_key='global'",
+                (guild.id,),
+            )
+            global_channel = await _ensure_ranking_text_channel(
+                guild,
+                category,
+                "global",
+                preferred_channel_id=(
+                    int(board_config["channel_id"])
+                    if board_config and board_config.get("channel_id") else None
+                ),
+            )
+            me_perms = global_channel.permissions_for(bot_member)
+            if not (me_perms.view_channel and me_perms.send_messages and me_perms.embed_links and me_perms.read_message_history):
+                await interaction.followup.send(
+                    "⚠️ DIOS no tiene permisos suficientes en el canal general. Activá **Ver canal**, "
+                    "**Enviar mensajes**, **Insertar enlaces** y **Ver historial de mensajes**.",
+                    ephemeral=True,
+                )
+                return
+
+            # Prefer editing the previous board message. If it was deleted,
+            # publish one replacement and persist its ID for future XP changes.
+            ranking_embed = await make_ranking_embed(guild.id)
+            old_message_id = (
+                int(board_config["message_id"])
+                if board_config and board_config.get("message_id") else None
+            )
+            ranking_message = await _ensure_hub_post(global_channel, ranking_embed, old_message_id)
+            await execute(
+                "INSERT INTO divine_ranking_boards(guild_id,scope_key,channel_id,message_id,updated_at) "
+                "VALUES(?,?,?,?,?) ON CONFLICT(guild_id,scope_key) DO UPDATE SET "
+                "channel_id=excluded.channel_id,message_id=excluded.message_id,updated_at=excluded.updated_at",
+                (guild.id, "global", global_channel.id, ranking_message.id, stamp()),
+            )
+
+            role_ok = await _sync_top_one_role(guild, create_role=True)
+            await _flush_ranking_outbox(guild.id)
+            count_row = await fetchone(
+                "SELECT COUNT(*) AS total FROM divine_profiles WHERE guild_id=? AND rank_points>=0",
+                (guild.id,),
+            ) or {}
+            await interaction.followup.send(
+                "✅ **RANKING GENERAL RECONSTRUIDO**\n"
+                f"🏆 **Canal:** {global_channel.mention}\n"
+                f"👥 **Integrantes incluidos:** {int(count_row.get('total', 0) or 0):,}\n"
+                "🔄 **Actualización automática:** activa al sumar/restar puntos y registrar duelos.\n"
+                f"👑 **Rol Top 1:** {'sincronizado' if role_ok else 'requiere revisar permisos o jerarquía'}\n"
+                "Se reconstruyó únicamente el panel general; los demás canales de rankings no se modificaron. "
+                "Los puntos y el historial se conservaron.",
+                ephemeral=True,
+            )
+        except (discord.Forbidden, discord.HTTPException) as exc:
+            print(f"VBK ranking: no se pudo recrear el panel general: {type(exc).__name__}: {exc}")
+            await interaction.followup.send(
+                f"⚠️ Discord rechazó una operación del ranking (`{type(exc).__name__}`). "
+                "Revisá los permisos de DIOS y volvé a ejecutar el comando.",
+                ephemeral=True,
+            )
+        except Exception as exc:
+            print(f"VBK ranking: error al recrear el panel general: {type(exc).__name__}: {exc}")
+            await interaction.followup.send(
+                f"⚠️ No se pudo reconstruir el ranking (`{type(exc).__name__}`). "
+                "Los puntos existentes no se borraron.",
+                ephemeral=True,
+            )
 
     @bot.tree.command(name="crear_ranking_general", description="Crea la categoría y todos los canales del ranking VBK")
     @app_commands.guild_only()
