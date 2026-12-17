@@ -259,13 +259,19 @@ async def _apply_rank_change(
     source: str = "competitive",
     refresh: bool = True,
 ) -> tuple[int, int, int]:
-    """Atomically update balance, transaction history and a durable log event."""
+    """Apply a competitive-point delta using SQLite arithmetic in one transaction.
+
+    The database, not an in-memory cache, is the source of truth. Using
+    ``rank_points = MAX(0, rank_points + delta)`` prevents lost updates when
+    two commands/processes touch the same member close together. The balance,
+    audit row and pending Discord log event commit together.
+    """
     lock = _xp_lock(guild_id, user_id)
     async with lock:
         now = stamp()
-        async with aiosqlite.connect(DB_PATH, timeout=20) as db:
+        async with aiosqlite.connect(DB_PATH, timeout=30) as db:
             db.row_factory = aiosqlite.Row
-            await db.execute("PRAGMA busy_timeout=20000")
+            await db.execute("PRAGMA busy_timeout=30000")
             await db.execute("BEGIN IMMEDIATE")
             try:
                 await db.execute(
@@ -279,13 +285,27 @@ async def _apply_rank_change(
                     (guild_id, user_id),
                 )
                 row = await cursor.fetchone()
-                before = max(0, int(row["rank_points"] if row else 0))
-                after = clamp_rank_points(before, int(delta))
-                applied_delta = after - before
+                if row is None:
+                    raise RuntimeError("No se pudo crear/leer el perfil competitivo del integrante")
+                before = max(0, int(row["rank_points"] or 0))
+
+                # Atomic arithmetic avoids overwriting another committed award.
                 await db.execute(
-                    "UPDATE divine_profiles SET rank_points=?,updated_at=? WHERE guild_id=? AND user_id=?",
-                    (after, now, guild_id, user_id),
+                    "UPDATE divine_profiles "
+                    "SET rank_points=MAX(0, COALESCE(rank_points,0)+?), updated_at=? "
+                    "WHERE guild_id=? AND user_id=?",
+                    (int(delta), now, guild_id, user_id),
                 )
+                cursor = await db.execute(
+                    "SELECT rank_points FROM divine_profiles WHERE guild_id=? AND user_id=?",
+                    (guild_id, user_id),
+                )
+                updated = await cursor.fetchone()
+                if updated is None:
+                    raise RuntimeError("El saldo competitivo desapareció durante la actualización")
+                after = max(0, int(updated["rank_points"] or 0))
+                applied_delta = after - before
+
                 await db.execute(
                     "INSERT INTO divine_rank_transactions "
                     "(guild_id,user_id,actor_id,delta,points_before,points_after,reason,source,created_at) "
@@ -315,17 +335,35 @@ async def _apply_rank_change(
             except Exception:
                 await db.rollback()
                 raise
-    print(f"VBK RANK: guild={guild_id} user={user_id} {applied_delta:+d} points reason={str(reason)[:80]}")
-    # Discord output is deliberately outside the committed SQLite transaction:
-    # if Discord is down, the event remains queued and will be retried on reconnect.
-    if refresh:
-        try:
-            await _flush_ranking_outbox(guild_id)
-            await _refresh_ranking_board(guild_id)
-        except Exception as exc:
-            print(f"VBK ranking: actualización pendiente; puntos guardados: {type(exc).__name__}: {exc}")
-    return before, after, applied_delta
 
+    print(
+        f"VBK RANK COMMIT: guild={guild_id} user={user_id} "
+        f"before={before} delta={applied_delta:+d} after={after} source={source}"
+    )
+    # Refresh from the committed database state. Re-read on each attempt so
+    # queued edits can never publish an older balance over a newer one.
+    if refresh:
+        refreshed = False
+        for attempt in range(3):
+            try:
+                await _flush_ranking_outbox(guild_id)
+                refreshed = await _refresh_ranking_board(guild_id)
+                if refreshed:
+                    break
+            except Exception as exc:
+                print(
+                    f"VBK ranking: saldo guardado ({after}), panel pendiente "
+                    f"intento {attempt + 1}/3: {type(exc).__name__}: {exc}"
+                )
+            if attempt < 2:
+                await asyncio.sleep(0.75 * (attempt + 1))
+        if not refreshed:
+            print(
+                f"VBK ranking: no se pudo confirmar el panel; "
+                f"saldo persistido guild={guild_id} user={user_id} points={after}. "
+                "Usá /reparar_ranking cuando el bot tenga permisos de canal."
+            )
+    return before, after, applied_delta
 
 async def _grant_badge(guild_id: int, user_id: int, badge_key: str) -> bool:
     if badge_key not in BADGES:
@@ -951,20 +989,25 @@ async def _sync_top_one_role(guild: discord.Guild, *, create_role: bool = False)
         return not removal_failed
 
 
-async def _refresh_ranking_board(guild_id: int) -> None:
-    """Serialize board edits and reconcile the Top 1 role on every refresh."""
+async def _refresh_ranking_board(guild_id: int) -> bool:
+    """Publish the latest committed balance and reconcile Top 1.
+
+    Returns True only when the global board edit/send succeeds. A failed edit
+    remains recoverable via the next award, reconnect, or /reparar_ranking.
+    """
     client = _RANKING_BOT
     if client is None or not client.is_ready():
-        return
+        return False
     lock = _RANKING_REFRESH_LOCKS.setdefault(guild_id, asyncio.Lock())
     async with lock:
         guild = client.get_guild(guild_id)
         if guild is None:
-            return
+            return False
         config = await fetchone(
             "SELECT channel_id,message_id FROM divine_ranking_boards WHERE guild_id=? AND scope_key='global'",
             (guild_id,),
         )
+        board_ok = False
         if config:
             channel = guild.get_channel(int(config["channel_id"]))
             if channel is None:
@@ -976,9 +1019,10 @@ async def _refresh_ranking_board(guild_id: int) -> None:
             if isinstance(channel, discord.TextChannel):
                 me = guild.me or (client.user and guild.get_member(client.user.id))
                 perms = channel.permissions_for(me) if me else None
-                if perms and (not perms.send_messages or not perms.embed_links):
-                    print("VBK ranking: faltan permisos para editar el tablero general.")
+                if not perms or not (perms.view_channel and perms.send_messages and perms.embed_links and perms.read_message_history):
+                    print("VBK ranking: faltan permisos Ver canal, Enviar mensajes, Insertar enlaces o Ver historial.")
                 else:
+                    # Always build after acquiring the guild lock from the latest DB rows.
                     embed = await make_ranking_embed(guild_id)
                     message = None
                     message_id = config.get("message_id")
@@ -998,10 +1042,17 @@ async def _refresh_ranking_board(guild_id: int) -> None:
                             "UPDATE divine_ranking_boards SET message_id=?,updated_at=? WHERE guild_id=? AND scope_key='global'",
                             (message.id, stamp(), guild_id),
                         )
+                        board_ok = True
                     except discord.HTTPException as exc:
-                        print(f"VBK ranking: no se pudo actualizar el canal: {type(exc).__name__}")
-        await _sync_top_one_role(guild, create_role=bool(config))
+                        print(f"VBK ranking: no se pudo actualizar el canal: {type(exc).__name__}: {exc}")
+        else:
+            print(f"VBK ranking: no existe configuración del panel global para guild={guild_id}; ejecutá /crear_ranking_general.")
+
+        role_ok = await _sync_top_one_role(guild, create_role=bool(config))
+        if not role_ok:
+            print(f"VBK ranking: el panel se publicó, pero Top 1 requiere revisión en guild={guild_id}.")
         await _flush_ranking_outbox(guild_id)
+        return board_ok
 
 
 
@@ -1426,15 +1477,30 @@ async def register_divine_commands(bot: discord.Client) -> None:
             guild.id, miembro.id, delta, clean_reason,
             actor_id=interaction.user.id, source="ajuste_staff", refresh=True,
         )
+        # Final authoritative render after the committed transaction. This also
+        # recovers a deleted/stale board message by creating a fresh publication.
+        panel_ok = await _refresh_ranking_board(guild.id)
+        latest = await fetchone(
+            "SELECT rank_points FROM divine_profiles WHERE guild_id=? AND user_id=?",
+            (guild.id, miembro.id),
+        ) or {"rank_points": after}
+        confirmed_points = max(0, int(latest.get("rank_points", after) or 0))
         await execute(
             "INSERT INTO audit_records(guild_id,action,actor,target,details,created_at) VALUES(?,?,?,?,?,?)",
             (guild.id, "Ajuste manual de puntos de ranking", interaction.user.mention, miembro.mention,
-             f"Solicitado: {delta:+d} PTS · Aplicado: {applied_delta:+d} PTS · Total: {before} → {after} · Motivo: {clean_reason[:350]}", stamp()),
+             f"Solicitado: {delta:+d} PTS · Aplicado: {applied_delta:+d} PTS · Total en operación: {before} → {after} · Saldo confirmado: {confirmed_points} · Motivo: {clean_reason[:350]}", stamp()),
         )
         action_word = "sumaron" if operacion.value == "dar" else "restaron"
+        panel_status = (
+            "✅ El ranking general ya muestra el saldo actualizado."
+            if panel_ok else
+            "⚠️ Los puntos quedaron guardados, pero el panel no pudo editarse. Revisá permisos del canal y ejecutá /reparar_ranking."
+        )
         await interaction.followup.send(
             f"✅ A {miembro.mention} se le {action_word} **{abs(applied_delta):,} puntos**.\n"
-            f"**Antes:** {before:,} PTS · **Ahora:** {after:,} PTS\n"
+            f"**Antes:** {before:,} PTS · **Ahora:** {confirmed_points:,} PTS\n"
+            f"**Cambio de esta operación:** {applied_delta:+,} PTS\n"
+            f"{panel_status}\n"
             f"**Motivo:** {discord.utils.escape_markdown(clean_reason)}",
             ephemeral=True,
         )
@@ -1550,7 +1616,12 @@ async def register_divine_commands(bot: discord.Client) -> None:
         if not guild:
             await interaction.response.send_message("Usá este comando dentro de VBK.", ephemeral=True)
             return
-        profile = await ensure_profile(guild.id, interaction.user.id)
+        await ensure_profile(guild.id, interaction.user.id)
+        # Always read the committed balance afresh; this is the same source used by the public board.
+        profile = await fetchone(
+            "SELECT rank_points,level,wins,losses FROM divine_profiles WHERE guild_id=? AND user_id=?",
+            (guild.id, interaction.user.id),
+        ) or {"rank_points": 0, "level": 1, "wins": 0, "losses": 0}
         points = int(profile.get("rank_points", 0))
         rank_row = await fetchone(
             "SELECT COUNT(*) + 1 AS rank FROM divine_profiles WHERE guild_id=? AND rank_points>0 "
