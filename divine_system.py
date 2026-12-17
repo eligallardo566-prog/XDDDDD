@@ -1148,14 +1148,28 @@ async def register_divine_commands(bot: discord.Client) -> None:
     global _RANKING_BOT
     _RANKING_BOT = bot
 
-    async def _divine_ranking_ready():
-        for guild in list(bot.guilds):
-            try:
-                await _refresh_ranking_board(guild.id)
-            except Exception as exc:
-                print(f"VBK ranking: sincronización de inicio pendiente en {guild.id}: {type(exc).__name__}: {exc}")
+    async def _sync_divine_ranking_after_ready():
+        # VBKBot hereda de discord.Client, no de commands.Bot: Client no
+        # implementa add_listener. Esperamos la conexión sin sobrescribir
+        # el on_ready principal definido en bot.py.
+        try:
+            await bot.wait_until_ready()
+            for guild in list(bot.guilds):
+                try:
+                    await _refresh_ranking_board(guild.id)
+                except Exception as exc:
+                    print(
+                        f"VBK ranking: sincronización de inicio pendiente en "
+                        f"{guild.id}: {type(exc).__name__}: {exc}"
+                    )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            print(f"VBK ranking: tarea de sincronización inicial falló: {type(exc).__name__}: {exc}")
 
-    bot.add_listener(_divine_ranking_ready, "on_ready")
+    if not getattr(bot, "_vbk_ranking_ready_task_started", False):
+        bot._vbk_ranking_ready_task_started = True
+        bot.loop.create_task(_sync_divine_ranking_after_ready())
     bot.add_view(DivineHomeView())
     bot.add_view(RecruitmentOptInView())
 
